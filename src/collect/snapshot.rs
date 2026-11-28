@@ -21,7 +21,9 @@ use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor
 use super::failure::{Failure, io_failure, says_disk_full};
 use crate::error::{ErrorType, Report};
 use crate::lake::{Spill, job_limits};
-use crate::settings::collection::{QUOTED_VALUE_MAX, TEXT_MAX_LENGTH};
+use crate::settings::collection::{
+    QUOTED_VALUE_MAX, REPEATED_IDS_NAMED, SNAPSHOT_SHARE_LEAST_PERCENT, TEXT_MAX_LENGTH,
+};
 use crate::types::{AuctionId, Copper, ItemId, Listing};
 
 /// Why a body could not be turned into listings.
@@ -81,6 +83,9 @@ pub struct ParseSummary {
     /// The field names the parser does not know, each once. Logging them is
     /// the caller's, as the warning `SNAPSHOT_FIELD_NEW`.
     pub unknown_fields: BTreeSet<String>,
+    /// Whether the snapshot is under the share of the last held hour's and
+    /// was kept as a real drop.
+    pub small: bool,
 }
 
 type Sink<'a> = &'a mut dyn FnMut(Listing) -> Result<(), String>;
@@ -538,6 +543,19 @@ pub struct SnapshotMeta {
     pub last_modified: DateTime<Utc>,
     /// When `dp` received the response.
     pub fetched_at: DateTime<Utc>,
+    /// The last hour bronze held before this one, which the size of this
+    /// snapshot is judged against; none where bronze holds no earlier hour.
+    pub previous: Option<Previous>,
+    /// Whether a snapshot under the share is kept: it is the last of the run
+    /// of hours in a row that were refused (5.2.1 *A real drop*).
+    pub small_allowed: bool,
+}
+
+/// An earlier held hour: its name and how many listings its file holds.
+#[derive(Debug, Clone, Copy)]
+pub struct Previous {
+    pub hour: crate::types::Hour,
+    pub listings: u64,
 }
 
 pub(crate) fn duckdb_failure(message: &str) -> Failure {
@@ -618,7 +636,7 @@ fn write_into<R: Read>(
         ))
         .map_err(|e| duckdb_failure(&e.to_string()))?;
 
-    let summary = {
+    let mut summary = {
         let mut appender = connection
             .appender("listing")
             .map_err(|e| duckdb_failure(&e.to_string()))?;
@@ -676,6 +694,8 @@ fn write_into<R: Read>(
             .map_err(|e| duckdb_failure(&e.to_string()))?;
         summary
     };
+    summary.small = too_small(summary.rows, meta.previous, meta.small_allowed)?;
+    repeated_ids(&connection)?;
 
     connection
         .execute_batch(&format!(
@@ -691,6 +711,79 @@ fn write_into<R: Read>(
     // The file is on disk before the rename that makes it the hour's.
     sync_file(temporary, "the snapshot file")?;
     Ok(summary)
+}
+
+/// A snapshot with no listings, or with fewer than the least share of the last
+/// held hour's, is a gap: the listings it lacks would read as sales.
+fn too_small(listings: u64, previous: Option<Previous>, allowed: bool) -> Result<bool, Failure> {
+    too_small_by(listings, previous, SNAPSHOT_SHARE_LEAST_PERCENT, allowed)
+}
+
+/// [`too_small`] for a share of `percent`, the setting's or a test's.
+fn too_small_by(
+    listings: u64,
+    previous: Option<Previous>,
+    percent: u64,
+    allowed: bool,
+) -> Result<bool, Failure> {
+    let share = format!("{percent}%");
+    let small = |previous: Option<Previous>| {
+        let failure = Failure::unexpected(
+            "SNAPSHOT_TOO_SMALL",
+            &format!(
+                "Blizzard's snapshot is empty or has fewer listings than {share} of the last held hour's; the hour is a gap."
+            ),
+        )
+        .with_metadata("listings", listings.to_string())
+        .with_metadata("share", share.clone());
+        match previous {
+            Some(p) => failure
+                .with_metadata("previous_listings", p.listings.to_string())
+                .with_metadata("previous_hour", crate::transform::bronze::hour_name(p.hour)),
+            None => failure,
+        }
+    };
+    let too_few = match previous {
+        Some(p) => u128::from(listings) * 100 < u128::from(p.listings) * u128::from(percent),
+        None => false,
+    };
+    // An empty snapshot is never a real drop: it is always a gap.
+    if listings == 0 || (too_few && !allowed) {
+        tracing::error!(listings, "the snapshot is too small");
+        return Err(small(previous));
+    }
+    Ok(too_few)
+}
+
+/// A snapshot in which an auction ID appears more than once is a gap.
+fn repeated_ids(connection: &Connection) -> Result<(), Failure> {
+    let reading = |e: duckdb::Error| duckdb_failure(&e.to_string());
+    let (repeated,): (i64,) = connection
+        .query_row(
+            "SELECT count(*) FROM (SELECT id FROM listing GROUP BY id HAVING count(*) > 1)",
+            [],
+            |row| Ok((row.get(0)?,)),
+        )
+        .map_err(reading)?;
+    if repeated == 0 {
+        return Ok(());
+    }
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT id FROM listing GROUP BY id HAVING count(*) > 1 ORDER BY id LIMIT {REPEATED_IDS_NAMED}"
+        ))
+        .map_err(reading)?;
+    let first: Vec<String> = statement
+        .query_map([], |row| row.get::<_, u64>(0))
+        .and_then(|rows| rows.map(|r| r.map(|id| id.to_string())).collect())
+        .map_err(reading)?;
+    tracing::error!(repeated, "an auction ID is repeated in the snapshot");
+    Err(Failure::unexpected(
+        "SNAPSHOT_ID_REPEATED",
+        "An auction ID appears more than once in Blizzard's snapshot; the hour is a gap.",
+    )
+    .with_metadata("repeated", repeated.to_string())
+    .with_metadata("first_ids", first.join(",")))
 }
 
 /// The `last-modified` an hour's bronze file holds: `None` where the file is
@@ -773,7 +866,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_auction_house_is_no_rows() {
+    fn an_empty_auctions_list_parses_to_no_listings_and_the_hour_check_refuses_it() {
+        // The parser reads no rows; `too_small` is what makes the hour a gap.
         let (result, listings) = collect(r#"{"auctions":[]}"#);
         assert_eq!(result.unwrap().rows, 0);
         assert!(listings.is_empty());
@@ -1310,6 +1404,8 @@ mod tests {
 
     fn meta() -> SnapshotMeta {
         SnapshotMeta {
+            previous: None,
+            small_allowed: false,
             hour: at("2026-11-26T10:00:00Z"),
             last_modified: at("2026-11-26T10:31:40Z"),
             fetched_at: at("2026-11-26T10:35:07Z"),
@@ -1409,6 +1505,135 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 2);
+    }
+
+    /// A body of listings with these auction IDs.
+    fn body_of(ids: &[u64]) -> String {
+        let listings: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                format!(
+                    r#"{{"id":{id},"item":{{"id":1}},"quantity":1,"unit_price":1,"time_left":"LONG"}}"#
+                )
+            })
+            .collect();
+        format!(r#"{{"auctions":[{}]}}"#, listings.join(","))
+    }
+
+    fn after(listings: u64) -> SnapshotMeta {
+        SnapshotMeta {
+            previous: Some(Previous {
+                hour: crate::types::Hour::containing(at("2026-11-26T09:00:00Z")),
+                listings,
+            }),
+            ..meta()
+        }
+    }
+
+    /// Writes `body`, returning the failure's report or the file's existence.
+    fn written(name: &str, body: &str, meta: &SnapshotMeta) -> Result<(), (Box<Report>, bool)> {
+        let path = temp(name);
+        let dir = path.parent().unwrap().to_owned();
+        match write_parquet(body.as_bytes(), meta, &path, &dir) {
+            Ok(_) => Ok(()),
+            Err(Failure::Stop(report)) => Err((report, path.exists())),
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    fn refused(name: &str, body: &str, meta: &SnapshotMeta) -> Box<Report> {
+        let (report, left) = written(name, body, meta).expect_err("the hour is a gap");
+        assert!(!left, "nothing is written to bronze");
+        report
+    }
+
+    #[test]
+    fn an_empty_snapshot_with_an_earlier_hour_is_a_gap_exit_70() {
+        let report = refused("empty-after", r#"{"auctions":[]}"#, &after(100));
+        assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL");
+        assert_eq!(report.error_type, Some(ErrorType::Unexpected));
+        assert_eq!(report.metadata["listings"], "0");
+        assert_eq!(report.metadata["previous_listings"], "100");
+        assert_eq!(report.metadata["previous_hour"], "2026-11-26T09");
+        assert_eq!(report.metadata["share"], "50%");
+    }
+
+    #[test]
+    fn an_empty_snapshot_with_no_earlier_hour_is_still_a_gap() {
+        let report = refused("empty-first", r#"{"auctions":[]}"#, &meta());
+        assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL");
+        assert!(!report.metadata.contains_key("previous_listings"));
+    }
+
+    #[test]
+    fn a_snapshot_just_under_the_share_is_a_gap_and_exactly_the_share_is_kept() {
+        let ids: Vec<u64> = (1..=49).collect();
+        let report = refused("just-under", &body_of(&ids), &after(100));
+        assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL");
+        assert_eq!(report.metadata["listings"], "49");
+        let ids: Vec<u64> = (1..=50).collect();
+        written("exactly", &body_of(&ids), &after(100)).expect("exactly the share is kept");
+    }
+
+    #[test]
+    fn a_tiny_first_hour_is_kept() {
+        written("tiny-first", &body_of(&[1]), &meta()).expect("kept");
+    }
+
+    #[test]
+    fn a_changed_setting_moves_the_threshold_and_the_message_quotes_it() {
+        let previous = Some(Previous {
+            hour: crate::types::Hour::containing(at("2026-11-26T09:00:00Z")),
+            listings: 100,
+        });
+        // 60 of 100: kept at 50% and 60%, a gap at 61% and 90%.
+        assert!(too_small_by(60, previous, 50, false).is_ok());
+        assert!(too_small_by(60, previous, 60, false).is_ok());
+        for percent in [61, 90] {
+            let Err(Failure::Stop(report)) = too_small_by(60, previous, percent, false) else {
+                panic!("a gap at {percent}%");
+            };
+            assert_eq!(report.metadata["share"], format!("{percent}%"));
+            assert!(
+                report.message.contains(&format!("{percent}%")),
+                "{report:?}"
+            );
+        }
+        // The setting's own value is what the message reads.
+        let Err(Failure::Stop(report)) = too_small(0, previous, true) else {
+            panic!("a gap");
+        };
+        assert!(
+            report
+                .message
+                .contains(&format!("{SNAPSHOT_SHARE_LEAST_PERCENT}%")),
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn one_repeated_auction_id_is_a_gap_naming_it() {
+        let report = refused("one-repeat", &body_of(&[1, 2, 2, 3]), &meta());
+        assert_eq!(report.reason, "SNAPSHOT_ID_REPEATED");
+        assert_eq!(report.error_type, Some(ErrorType::Unexpected));
+        assert_eq!(report.metadata["repeated"], "1");
+        assert_eq!(report.metadata["first_ids"], "2");
+    }
+
+    #[test]
+    fn several_repeated_ids_are_counted_and_the_lowest_five_named() {
+        let mut ids: Vec<u64> = (1..=8).rev().collect();
+        ids.extend(1..=8);
+        ids.push(99);
+        let report = refused("many-repeats", &body_of(&ids), &meta());
+        assert_eq!(report.metadata["repeated"], "8");
+        let named: Vec<String> = (1..=REPEATED_IDS_NAMED).map(|n| n.to_string()).collect();
+        assert_eq!(report.metadata["first_ids"], named.join(","));
+    }
+
+    #[test]
+    fn no_repeated_id_keeps_the_hour() {
+        written("no-repeat", &body_of(&[3, 1, 2]), &meta()).expect("kept");
     }
 
     #[test]

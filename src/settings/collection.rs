@@ -63,6 +63,19 @@ pub const REFRESH_INTERVAL_MOST: Duration = Duration::from_secs(70 * 60);
 /// 32. `time_left`'s longest band is 9.
 pub const TEXT_MAX_LENGTH: usize = 32;
 
+/// "smallest snapshot": the least share of the last held hour's listings a
+/// snapshot may have, as a percentage, 50. One with fewer is a gap; one with
+/// exactly this share is kept.
+pub const SNAPSHOT_SHARE_LEAST_PERCENT: u64 = 50;
+
+/// "smallest snapshot run": the hours in a row, 3, each under the share, the
+/// third of which is kept as a real drop and becomes the yardstick
+/// (`SNAPSHOT_SHRANK`). An empty hour is stepped over, not counted.
+pub const SNAPSHOT_TOO_SMALL_RUN: usize = 3;
+
+/// "repeated IDs named": the lowest repeated auction IDs a report names, 5.
+pub const REPEATED_IDS_NAMED: usize = 5;
+
 /// "longest quoted value": the most characters of a snapshot value a report
 /// quotes, 64.
 pub const QUOTED_VALUE_MAX: usize = 64;

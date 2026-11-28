@@ -19,6 +19,7 @@ use super::test_support::{SECRET, Stub, TOKEN, http_date};
 use super::*;
 use crate::config::Secret;
 use crate::error::{ExitStatus, exit_status};
+use crate::types::Hour;
 
 const BODY: &str = r#"{"_links":{},"auctions":[
     {"id":1,"item":{"id":10},"quantity":5,"unit_price":123,"time_left":"SHORT"},
@@ -1201,6 +1202,322 @@ fn the_collected_log_line_names_the_hour_as_the_reports_do() {
     let line = line.unwrap_or_else(|| panic!("{log}"));
     assert!(line.contains("2026-11-26T11"), "{line}");
     assert!(!line.contains(".parquet"), "{line}");
+}
+
+/// Puts a bronze file of `listings` rows for the hour named `hour` (`2026-11-26T10`).
+fn hold(w: &World, hour: &str, listings: u64) {
+    fs::create_dir_all(bronze_dir(&w.config.data_dir)).unwrap();
+    let file = w.bronze(&format!("{hour}.parquet"));
+    Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&format!(
+            "COPY (SELECT range AS id FROM range({listings})) TO '{}' (FORMAT PARQUET);",
+            file.display()
+        ))
+        .unwrap();
+}
+
+fn collecting_after(name: &str, held: u64, body: &str) -> (World, Report) {
+    let w = World::at(name, AT_1135);
+    hold(&w, "2026-11-26T10", held);
+    w.stub.token_ok(5);
+    w.stub.snapshot_answer(ok(LM_11, body), 5);
+    let report = w.go();
+    (w, report)
+}
+
+#[test]
+fn an_empty_snapshot_is_a_gap_whether_or_not_an_earlier_hour_is_held() {
+    // D42.10, G43
+    let (w, report) = collecting_after("empty-held", 10, r#"{"auctions":[]}"#);
+    assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL", "{report:?}");
+    assert_eq!(exit(&report), 70);
+    assert_eq!(report.metadata["listings"], "0");
+    assert_eq!(report.metadata["previous_listings"], "10");
+    assert_eq!(report.metadata["previous_hour"], "2026-11-26T10");
+    assert_eq!(report.metadata["share"], "50%");
+    assert!(!w.bronze("2026-11-26T11.parquet").exists());
+    assert!(w.temporaries().is_empty());
+
+    let (w, report) = collecting("empty-first-hour", LM_11, r#"{"auctions":[]}"#);
+    assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL", "{report:?}");
+    assert_eq!(exit(&report), 70);
+    assert!(!w.bronze("2026-11-26T11.parquet").exists());
+}
+
+#[test]
+fn a_snapshot_under_half_the_last_held_hour_is_a_gap_and_half_is_kept() {
+    let small = snapshot_of(&[listing(1), listing(2), listing(3), listing(4)]);
+    let (w, report) = collecting_after("just-under-half", 10, &small);
+    assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL", "{report:?}");
+    assert_eq!(exit(&report), 70);
+    assert!(!w.bronze("2026-11-26T11.parquet").exists());
+
+    let half = snapshot_of(&[listing(1), listing(2), listing(3), listing(4), listing(5)]);
+    let (w, report) = collecting_after("exactly-half", 10, &half);
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert!(w.bronze("2026-11-26T11.parquet").exists());
+}
+
+/// Collects hour `h` of 2026-11-26 in the data folder of `base`, the stub
+/// answering `listings` listings.
+fn collect_hour(base: &World, name: &str, h: u32, listings: u64) -> Report {
+    let mut w = World::at(name, &format!("2026-11-26T{h:02}:35:00Z"));
+    w.config.data_dir = base.config.data_dir.clone();
+    w.config.lock_file = base.config.lock_file.clone();
+    w.stub.token_ok(5);
+    let ids: Vec<String> = (1..=listings).map(listing).collect();
+    w.stub.snapshot_answer(
+        ok(&format!("2026-11-26T{h:02}:31:40Z"), &snapshot_of(&ids)),
+        5,
+    );
+    w.go()
+}
+
+fn refusal_record(w: &World) -> bool {
+    w.config
+        .data_dir
+        .join("state/snapshot-refused.json")
+        .exists()
+}
+
+#[test]
+fn the_snapshot_is_compared_with_the_latest_hour_held_whatever_hours_were_missed() {
+    // Held T08 only, collecting T11: the yardstick is T08's 10 listings.
+    let w = World::at("yardstick-t08", AT_1135);
+    hold(&w, "2026-11-26T06", 20);
+    hold(&w, "2026-11-26T08", 10);
+    let report = collect_hour(&w, "yardstick-t08-run", 11, 4);
+    assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL", "{report:?}");
+    assert_eq!(report.metadata["previous_hour"], "2026-11-26T08");
+    assert_eq!(report.metadata["previous_listings"], "10");
+}
+
+#[test]
+fn a_newer_file_than_the_hour_collected_is_not_a_yardstick() {
+    let w = World::at("newer-ignored", AT_1135);
+    hold(&w, "2026-11-26T08", 10);
+    hold(&w, "2026-11-26T12", 1000);
+    let report = collect_hour(&w, "newer-ignored-run", 11, 6);
+    assert_eq!(exit(&report), 0, "{report:?}");
+}
+
+#[test]
+fn an_unreadable_latest_file_falls_back_to_the_one_before_with_a_warning() {
+    let w = World::at("unreadable-previous", AT_1135);
+    hold(&w, "2026-11-26T08", 10);
+    fs::write(w.bronze("2026-11-26T10.parquet"), "not parquet").unwrap();
+    let report = collect_hour(&w, "unreadable-previous-run", 11, 6);
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert_eq!(warnings_of(&report), ["PREVIOUS_HOUR_UNREADABLE"]);
+    let warning = &report.warnings[0].metadata;
+    assert_eq!(warning["file"], "2026-11-26T10.parquet");
+    assert_eq!(warning["compared_with"], "2026-11-26T08");
+
+    // Compared with T08, 4 of 10 is a gap, and the failure is the run's.
+    let w = World::at("unreadable-previous-two", AT_1135);
+    hold(&w, "2026-11-26T08", 10);
+    fs::write(w.bronze("2026-11-26T10.parquet"), "not parquet").unwrap();
+    let report = collect_hour(&w, "unreadable-previous-small", 11, 4);
+    assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL", "{report:?}");
+    assert_eq!(report.metadata["previous_hour"], "2026-11-26T08");
+    assert_eq!(warnings_of(&report), ["PREVIOUS_HOUR_UNREADABLE"]);
+}
+
+#[test]
+fn with_no_readable_earlier_file_there_is_no_yardstick() {
+    let w = World::at("none-readable", AT_1135);
+    fs::create_dir_all(bronze_dir(&w.config.data_dir)).unwrap();
+    fs::write(w.bronze("2026-11-26T10.parquet"), "not parquet").unwrap();
+    let report = collect_hour(&w, "none-readable-run", 11, 1);
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert_eq!(warnings_of(&report), ["PREVIOUS_HOUR_UNREADABLE"]);
+}
+
+#[test]
+fn the_third_small_hour_in_a_row_is_kept_as_a_real_drop_and_is_the_new_yardstick() {
+    let w = World::at("real-drop", AT_1135);
+    hold(&w, "2026-11-26T10", 10);
+    for (h, row) in [(11, 1), (12, 2)] {
+        let report = collect_hour(&w, &format!("real-drop-{h}"), h, 3);
+        assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL", "hour {h}: {report:?}");
+        assert_eq!(report.metadata["refused_in_a_row"], row.to_string());
+        assert!(refusal_record(&w));
+    }
+    let report = collect_hour(&w, "real-drop-13", 13, 3);
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert_eq!(report.reason, "SNAPSHOT_SHRANK");
+    let warning = &report.warnings[0].metadata;
+    assert_eq!(warning["listings"], "3");
+    assert_eq!(warning["previous_listings"], "10");
+    assert_eq!(warning["previous_hour"], "2026-11-26T10");
+    assert_eq!(warning["run"], "3");
+    assert!(w.bronze("2026-11-26T13.parquet").exists());
+    assert!(!refusal_record(&w), "the run is over");
+
+    // T13's 3 is the yardstick: 3 again is kept with no warning.
+    let report = collect_hour(&w, "real-drop-14", 14, 3);
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert!(report.warnings.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_hour_of_normal_size_or_a_missed_hour_ends_the_run() {
+    // 11 refused, 12 normal, then 13 and 14 refused: only two in a row.
+    let w = World::at("run-normal", AT_1135);
+    hold(&w, "2026-11-26T10", 10);
+    assert_eq!(
+        collect_hour(&w, "run-normal-11", 11, 3).reason,
+        "SNAPSHOT_TOO_SMALL"
+    );
+    assert_eq!(exit(&collect_hour(&w, "run-normal-12", 12, 8)), 0);
+    assert!(!refusal_record(&w));
+    assert_eq!(
+        collect_hour(&w, "run-normal-13", 13, 3).reason,
+        "SNAPSHOT_TOO_SMALL"
+    );
+    let report = collect_hour(&w, "run-normal-14", 14, 3);
+    assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL", "{report:?}");
+    assert_eq!(report.metadata["refused_in_a_row"], "2");
+
+    // 11 refused, 12 never collected, 13 and 14 refused: two in a row.
+    let w = World::at("run-missed", AT_1135);
+    hold(&w, "2026-11-26T10", 10);
+    assert_eq!(
+        collect_hour(&w, "run-missed-11", 11, 3).reason,
+        "SNAPSHOT_TOO_SMALL"
+    );
+    let report = collect_hour(&w, "run-missed-13", 13, 3);
+    assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL");
+    assert_eq!(report.metadata["refused_in_a_row"], "1", "12 was missed");
+    let report = collect_hour(&w, "run-missed-14", 14, 3);
+    assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL", "{report:?}");
+    assert_eq!(report.metadata["refused_in_a_row"], "2");
+}
+
+#[test]
+fn an_empty_snapshot_is_never_kept_as_a_real_drop() {
+    let w = World::at("empty-run", AT_1135);
+    hold(&w, "2026-11-26T10", 10);
+    for h in 11..=14 {
+        let report = collect_hour(&w, &format!("empty-run-{h}"), h, 0);
+        assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL", "hour {h}");
+        assert!(
+            !report.metadata.contains_key("refused_in_a_row"),
+            "hour {h}"
+        );
+    }
+    assert!(!w.bronze("2026-11-26T14.parquet").exists());
+}
+
+#[test]
+fn an_empty_hour_is_stepped_over_and_neither_counts_nor_ends_the_run() {
+    // small, empty, small, small: the fourth hour is the third small one.
+    let w = World::at("empty-between", AT_1135);
+    hold(&w, "2026-11-26T10", 10);
+    let report = collect_hour(&w, "empty-between-11", 11, 3);
+    assert_eq!(report.metadata["refused_in_a_row"], "1");
+    let report = collect_hour(&w, "empty-between-12", 12, 0);
+    assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL");
+    assert!(refusal_record(&w), "the empty hour is recorded");
+    let report = collect_hour(&w, "empty-between-13", 13, 3);
+    assert_eq!(report.metadata["refused_in_a_row"], "2", "{report:?}");
+    let report = collect_hour(&w, "empty-between-14", 14, 3);
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert_eq!(warnings_of(&report), ["SNAPSHOT_SHRANK"]);
+    assert!(w.bronze("2026-11-26T14.parquet").exists());
+}
+
+#[test]
+fn a_record_that_cannot_be_written_fails_the_run_as_local_io_failed() {
+    let w = World::at("record-unwritable", AT_1135);
+    hold(&w, "2026-11-26T10", 10);
+    // A folder where the record belongs: it cannot be replaced by a file.
+    fs::create_dir_all(w.config.data_dir.join("state/snapshot-refused.json")).unwrap();
+    let report = collect_hour(&w, "record-unwritable-run", 11, 3);
+    assert_eq!(report.reason, "LOCAL_IO_FAILED", "{report:?}");
+    assert_eq!(exit(&report), 2);
+    assert!(!w.bronze("2026-11-26T11.parquet").exists());
+    // The refusal's own account is kept on it.
+    assert_eq!(report.metadata["refused_reason"], "SNAPSHOT_TOO_SMALL");
+    assert_eq!(report.metadata["listings"], "3");
+    assert_eq!(report.metadata["previous_listings"], "10");
+    assert_eq!(report.metadata["refused_in_a_row"], "1");
+
+    // So are the run's warnings.
+    let w = World::at("record-unwritable-warned", AT_1135);
+    hold(&w, "2026-11-26T08", 10);
+    fs::write(w.bronze("2026-11-26T10.parquet"), "not parquet").unwrap();
+    fs::create_dir_all(w.config.data_dir.join("state/snapshot-refused.json")).unwrap();
+    let report = collect_hour(&w, "record-unwritable-warned-run", 11, 3);
+    assert_eq!(report.reason, "LOCAL_IO_FAILED", "{report:?}");
+    assert!(
+        warnings_of(&report).contains(&"PREVIOUS_HOUR_UNREADABLE"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_record_that_cannot_be_read_is_a_warning_and_the_run_starts_again() {
+    let w = World::at("record-unreadable", AT_1135);
+    hold(&w, "2026-11-26T10", 10);
+    fs::create_dir_all(w.config.data_dir.join("state")).unwrap();
+    fs::write(
+        w.config.data_dir.join("state/snapshot-refused.json"),
+        "{not json",
+    )
+    .unwrap();
+    let report = collect_hour(&w, "record-unreadable-run", 11, 3);
+    assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL", "{report:?}");
+    assert_eq!(
+        report.metadata["refused_in_a_row"], "1",
+        "the run starts again"
+    );
+    assert_eq!(warnings_of(&report), ["REFUSED_RECORD_UNREADABLE"]);
+}
+
+#[test]
+fn opening_duckdb_failing_while_reading_the_previous_hour_is_its_own_failure() {
+    let w = World::at("duckdb-open-fails", AT_1135);
+    hold(&w, "2026-11-26T10", 10);
+    let failure = super::previous_held_with(
+        &w.config.data_dir,
+        Hour::containing("2026-11-26T11:35:00Z".parse().unwrap()),
+        || duckdb::Connection::open("/nonexistent-dir/x.db"),
+    );
+    let Err(crate::collect::Failure::Stop(report)) = failure else {
+        panic!("expected a stop");
+    };
+    assert_eq!(report.reason, "PREVIOUS_HOUR_READ_FAILED");
+    assert_eq!(exit(&report), 2);
+    assert!(!report.message.contains("write"), "{}", report.message);
+}
+
+#[test]
+fn a_tiny_first_hour_is_collected() {
+    let (w, report) = collecting("tiny-first-hour", LM_11, &snapshot_of(&[listing(1)]));
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert!(w.bronze("2026-11-26T11.parquet").exists());
+}
+
+#[test]
+fn a_repeated_auction_id_is_a_gap_with_its_own_code_and_nothing_is_written() {
+    let body = snapshot_of(&[listing(7), listing(3), listing(7), listing(3), listing(9)]);
+    let (w, report) = collecting("id-repeated", LM_11, &body);
+    assert_eq!(report.reason, "SNAPSHOT_ID_REPEATED", "{report:?}");
+    assert_eq!(exit(&report), 70);
+    assert_eq!(report.metadata["repeated"], "2");
+    assert_eq!(report.metadata["first_ids"], "3,7");
+    assert!(!w.bronze("2026-11-26T11.parquet").exists());
+    assert!(w.temporaries().is_empty());
+
+    let (w, report) = collecting(
+        "ids-distinct",
+        LM_11,
+        &snapshot_of(&[listing(1), listing(2)]),
+    );
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert!(w.bronze("2026-11-26T11.parquet").exists());
 }
 
 #[test]

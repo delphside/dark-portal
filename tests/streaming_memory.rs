@@ -163,6 +163,8 @@ fn parsing_300_000_listings_takes_no_more_memory_than_30_000() {
         .unwrap()
         .to_utc();
     let meta = SnapshotMeta {
+        previous: None,
+        small_allowed: false,
         hour: moment,
         last_modified: moment,
         fetched_at: moment,

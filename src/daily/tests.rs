@@ -2664,6 +2664,40 @@ fn daily_removes_a_spill_folder_untouched_for_the_run_time_limit_and_margin() {
 }
 
 #[test]
+fn daily_removes_a_stale_temporary_file_of_the_refused_record_and_keeps_a_young_one() {
+    let w = world("daily-refused-tmp");
+    let now: DateTime<Utc> = NOW.parse().unwrap();
+    let state = w.config.data_dir.join("state");
+    fs::create_dir_all(&state).unwrap();
+    let old = state.join("snapshot-refused.json.1-0123456789abcdef.tmp");
+    let young = state.join("snapshot-refused.json.2-0123456789abcdef.tmp");
+    let record = state.join("snapshot-refused.json");
+    let other = state.join("blizzard-token.json.tmp");
+    for (file, age) in [
+        (&old, DAILY_RUN_TIME_LIMIT + TEMPORARY_FILE_MARGIN + secs(1)),
+        (&young, secs(1)),
+        (
+            &record,
+            DAILY_RUN_TIME_LIMIT + TEMPORARY_FILE_MARGIN + secs(1),
+        ),
+        (
+            &other,
+            DAILY_RUN_TIME_LIMIT + TEMPORARY_FILE_MARGIN + secs(1),
+        ),
+    ] {
+        fs::write(file, b"x").unwrap();
+        let touched = std::time::SystemTime::from(now - ChronoDuration::from_std(age).unwrap());
+        fs::File::open(file).unwrap().set_modified(touched).unwrap();
+    }
+    let report = go(&w);
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert!(!old.exists());
+    assert!(young.exists());
+    assert!(record.exists(), "the record itself is never swept");
+    assert!(other.exists(), "only the record's temporaries are");
+}
+
+#[test]
 fn daily_keeps_a_running_jobs_spill_folder() {
     // One touched within the run time limit and margin may be a running job's.
     let (w, [_, _, live]) = spill_folders("daily-spill-live");

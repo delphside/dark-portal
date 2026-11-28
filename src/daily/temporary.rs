@@ -8,6 +8,10 @@
 //! window and the last request that can start in it; an item run's, with its
 //! fetch's end ([`fetch_end`]). Any other `*.tmp` is left by a run that is gone.
 //!
+//! **The record of refused snapshots** is written under a temporary name of the
+//! run's own, which says no time either, so it is told by its age as a spill
+//! folder is.
+//!
 //! **A DuckDB spill folder** ([`crate::lake::Spill`]) is named for its process and a random
 //! suffix, and says no time, and a pid says nothing across containers. It is
 //! told by its age instead, by [`SPILL_STALE_AFTER`]: no job lives longer than
@@ -20,9 +24,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 
-use crate::collect::bronze_dir;
 use crate::collect::failure::{Failure, io_failure};
 use crate::collect::window::window_end;
+use crate::collect::{bronze_dir, refused};
 use crate::items::{fetch_end, items_dir};
 use crate::lake::scratch_dir;
 use crate::settings::collection::HTTP_TIMEOUT_SNAPSHOT;
@@ -83,6 +87,34 @@ fn clear_in(
     Ok(removed)
 }
 
+/// Removes the temporary files of the record of refused snapshots that nothing
+/// has touched since [`SPILL_STALE_AFTER`] before `now`, as a spill folder is
+/// told: their names say no time. A file whose age cannot be read is left.
+fn clear_record_temporaries(data_dir: &Path, now: DateTime<Utc>) -> Result<usize, Failure> {
+    let entries = match std::fs::read_dir(refused::folder(data_dir)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(io_failure(&e, "reading the folder of the refused record")),
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if !refused::is_temporary(&entry.file_name().to_string_lossy())
+            || DateTime::<Utc>::from(modified) + chrono_of(SPILL_STALE_AFTER) > now
+        {
+            continue;
+        }
+        match std::fs::remove_file(entry.path()) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_failure(&e, "removing a temporary file")),
+        }
+    }
+    Ok(removed)
+}
+
 /// What [`clear_stale`] removed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Cleared {
@@ -120,12 +152,14 @@ fn clear_spill(root: &Path, now: DateTime<Utc>) -> Result<usize, Failure> {
     Ok(removed)
 }
 
-/// Removes the stale temporary files of bronze's snapshots and items and the
+/// Removes the stale temporary files of bronze's snapshots and items, the stale
+/// ones of the record of refused snapshots, and the
 /// stale DuckDB spill folders; how many of each.
 pub(crate) fn clear_stale(data_dir: &Path, now: DateTime<Utc>) -> Result<Cleared, Failure> {
     Ok(Cleared {
         files: clear_in(&bronze_dir(data_dir), now, snapshot_writable_until)?
-            + clear_in(&items_dir(data_dir), now, items_writable_until)?,
+            + clear_in(&items_dir(data_dir), now, items_writable_until)?
+            + clear_record_temporaries(data_dir, now)?,
         spill_folders: clear_spill(&scratch_dir(data_dir), now)?,
     })
 }
