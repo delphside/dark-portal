@@ -78,11 +78,13 @@ pub(crate) fn read(data_dir: &Path) -> Result<Vec<Entry>, String> {
     Ok(refused)
 }
 
-/// The entries in a row ending at the hour before `hour`, ascending.
+/// The entries in a row ending at the hour before `hour`, ascending. The
+/// record's own entry for `hour`, where a rerun finds one, and any after it
+/// are not the run before it.
 fn tail(record: &[Entry], hour: Hour) -> Vec<Entry> {
     let mut found = Vec::new();
     let mut expected = hour.0 - 1;
-    for entry in record.iter().rev() {
+    for entry in record.iter().rev().filter(|e| e.hour < hour) {
         if entry.hour.0 != expected {
             break;
         }
