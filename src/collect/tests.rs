@@ -1396,6 +1396,37 @@ fn an_hour_of_normal_size_or_a_missed_hour_ends_the_run() {
 }
 
 #[test]
+fn a_rerun_of_a_refused_hour_keeps_the_run_before_it() {
+    let w = World::at("rerun-refused", AT_1135);
+    hold(&w, "2026-11-26T09", 10);
+    let first = collect_hour(&w, "rerun-refused-10", 10, 3);
+    assert_eq!(first.metadata["refused_in_a_row"], "1");
+    for attempt in 0..2 {
+        let report = collect_hour(&w, &format!("rerun-refused-11-{attempt}"), 11, 3);
+        assert_eq!(report.reason, "SNAPSHOT_TOO_SMALL", "{report:?}");
+        assert_eq!(
+            report.metadata["refused_in_a_row"], "2",
+            "attempt {attempt}"
+        );
+    }
+    let record = fs::read_to_string(w.config.data_dir.join("state/snapshot-refused.json")).unwrap();
+    assert_eq!(record.matches("\"hour\"").count(), 2, "{record}");
+}
+
+#[test]
+fn an_hour_refused_twice_still_counts_once_towards_a_real_drop() {
+    let w = World::at("rerun-drop", AT_1135);
+    hold(&w, "2026-11-26T09", 10);
+    collect_hour(&w, "rerun-drop-10", 10, 3);
+    collect_hour(&w, "rerun-drop-11a", 11, 3);
+    collect_hour(&w, "rerun-drop-11b", 11, 3);
+    let report = collect_hour(&w, "rerun-drop-12", 12, 3);
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert_eq!(warnings_of(&report), ["SNAPSHOT_SHRANK"]);
+    assert!(w.bronze("2026-11-26T12.parquet").exists());
+}
+
+#[test]
 fn an_empty_snapshot_is_never_kept_as_a_real_drop() {
     let w = World::at("empty-run", AT_1135);
     hold(&w, "2026-11-26T10", 10);
