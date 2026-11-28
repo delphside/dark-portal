@@ -1425,6 +1425,32 @@ fn a_rerun_of_a_refused_hour_keeps_the_run_before_it() {
 }
 
 #[test]
+fn a_rerun_that_reaches_the_run_is_kept_as_a_real_drop() {
+    // The record holds h12 already, as it does where a refusal of it was
+    // recorded under a longer run or its attempt was killed after the write: the
+    // rerun is then the hour that reaches the run, with h10 and h11 before it.
+    let w = World::at("rerun-reaches", AT_1135);
+    hold(&w, "2026-11-26T09", 10);
+    let hour = |h: u32| Hour::containing(format!("2026-11-26T{h:02}:35:00Z").parse().unwrap()).0;
+    fs::create_dir_all(w.config.data_dir.join("state")).unwrap();
+    fs::write(
+        w.config.data_dir.join("state/snapshot-refused.json"),
+        format!(
+            r#"[{{"hour":{},"empty":false}},{{"hour":{},"empty":false}},{{"hour":{},"empty":false}}]"#,
+            hour(10),
+            hour(11),
+            hour(12)
+        ),
+    )
+    .unwrap();
+    let report = collect_hour(&w, "rerun-reaches-12", 12, 3);
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert_eq!(warnings_of(&report), ["SNAPSHOT_SHRANK"]);
+    assert!(!refusal_record(&w));
+    assert!(w.bronze("2026-11-26T12.parquet").exists());
+}
+
+#[test]
 fn an_hour_refused_twice_still_counts_once_towards_a_real_drop() {
     let w = World::at("rerun-drop", AT_1135);
     hold(&w, "2026-11-26T09", 10);
