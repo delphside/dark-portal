@@ -140,6 +140,8 @@ impl World {
             .collect();
         let json = format!(r#"{{"auctions":[{}]}}"#, listings.join(","));
         let meta = SnapshotMeta {
+            previous: None,
+            small_allowed: false,
             hour: at("2026-11-26T10:00:00Z"),
             last_modified: at("2026-11-26T10:31:40Z"),
             fetched_at: at("2026-11-26T10:35:00Z"),
