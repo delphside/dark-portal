@@ -6,7 +6,11 @@
 //! snapshot folder, so nothing reads it as a snapshot. Only the run of hours
 //! in a row ending at the hour before the one collected is ever read, and a
 //! refusal rewrites the file with that run and itself, so what is older, or
-//! after a missed hour, goes; an hour kept removes the file. It is written
+//! after a missed hour, goes; an hour kept removes the file. A rerun of an hour
+//! the record holds takes the entries before that hour as its run and holds
+//! the hour once, as its latest attempt found it; entries after it are dropped,
+//! which happens only if the clock went back, and losing a count is the safe
+//! side. It is written
 //! under a name of the run's own and renamed into place, so two runs never
 //! share a temporary file, and it is synced like a bronze file.
 
@@ -147,5 +151,59 @@ pub(crate) fn clear(data_dir: &Path) {
         && e.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!(error = %e, "the record of refused snapshots was not removed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn small(h: i64) -> Entry {
+        Entry {
+            hour: Hour(h),
+            empty: false,
+        }
+    }
+
+    fn empty(h: i64) -> Entry {
+        Entry {
+            hour: Hour(h),
+            empty: true,
+        }
+    }
+
+    #[test]
+    fn the_run_before_an_hour_ends_at_the_hour_before() {
+        let record = [small(8), small(10), small(11)];
+        assert_eq!(tail(&record, Hour(12)), [small(10), small(11)]);
+        assert_eq!(small_before(&record, Hour(12)), 2);
+        assert_eq!(small_before(&record, Hour(13)), 0, "12 was missed");
+    }
+
+    #[test]
+    fn a_rerun_takes_the_entries_before_its_hour_as_its_run() {
+        let record = [small(10), small(11)];
+        assert_eq!(tail(&record, Hour(11)), [small(10)]);
+        assert_eq!(small_before(&record, Hour(11)), 1);
+    }
+
+    #[test]
+    fn a_rerun_steps_over_an_empty_hour_before_it_and_not_its_own() {
+        // empty then small, the small rerun: the empty is stepped over.
+        let record = [empty(10), small(11)];
+        assert_eq!(tail(&record, Hour(11)), [empty(10)]);
+        assert_eq!(small_before(&record, Hour(11)), 0);
+        // small then empty, the empty rerun: the small before it counts.
+        let record = [small(10), empty(11)];
+        assert_eq!(tail(&record, Hour(11)), [small(10)]);
+        assert_eq!(small_before(&record, Hour(11)), 1);
+    }
+
+    #[test]
+    fn an_older_hour_rerun_after_later_entries_drops_them() {
+        let record = [small(10), small(11), small(12)];
+        assert_eq!(tail(&record, Hour(11)), [small(10)]);
+        assert_eq!(tail(&record, Hour(10)), []);
+        assert_eq!(small_before(&record, Hour(10)), 0);
     }
 }

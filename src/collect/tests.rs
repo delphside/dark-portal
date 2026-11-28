@@ -1410,7 +1410,18 @@ fn a_rerun_of_a_refused_hour_keeps_the_run_before_it() {
         );
     }
     let record = fs::read_to_string(w.config.data_dir.join("state/snapshot-refused.json")).unwrap();
-    assert_eq!(record.matches("\"hour\"").count(), 2, "{record}");
+    let hours: Vec<i64> = serde_json::from_str::<Vec<serde_json::Value>>(&record)
+        .unwrap()
+        .iter()
+        .map(|e| e["hour"].as_i64().unwrap())
+        .collect();
+    let ten = Hour::containing("2026-11-26T10:35:00Z".parse().unwrap()).0;
+    assert_eq!(hours, [ten, ten + 1], "{record}");
+
+    // A rerun of the hour that is now of normal size is kept, and clears it.
+    let report = collect_hour(&w, "rerun-refused-11-normal", 11, 10);
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert!(!refusal_record(&w));
 }
 
 #[test]
