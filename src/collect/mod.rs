@@ -14,6 +14,7 @@ pub mod blizzard;
 pub mod clock;
 pub(crate) mod failure;
 pub mod lock;
+pub(crate) mod refused;
 pub(crate) mod session;
 pub mod snapshot;
 #[cfg(test)]
@@ -39,6 +40,7 @@ use crate::error::{ErrorType, Report, warned};
 use crate::settings::collection::{
     POLL_INTERVAL, REFRESH_WINDOW_END, REFRESH_WINDOW_START, REGION,
 };
+use crate::settings::collection::{SNAPSHOT_SHARE_LEAST_PERCENT, SNAPSHOT_TOO_SMALL_RUN};
 use crate::settings::scheduling::LOCK_WAIT;
 use crate::types::Hour;
 use lock::Lock;
@@ -114,6 +116,9 @@ struct Written {
     last_modified: DateTime<Utc>,
     /// The listing field names the parser does not know.
     unknown_fields: Vec<String>,
+    /// The warnings of the size check: files of earlier hours that could not
+    /// be read, and a real drop kept.
+    size_warnings: Vec<Report>,
 }
 
 fn collect(
@@ -166,6 +171,7 @@ fn collect(
             hour,
             &temporary,
             &crate::lake::scratch_dir(&config.data_dir),
+            &config.data_dir,
             clock,
         ) {
             Ok(Attempt::Written(snapshot)) => {
@@ -246,6 +252,7 @@ fn collect(
         if !refresh_as_expected(past) {
             warnings.push(refresh_time_moved(&hour_text, past));
         }
+        warnings.extend(snapshot.size_warnings.iter().cloned());
         if !snapshot.unknown_fields.is_empty() {
             warnings.push(field_new(&hour_text, &snapshot.unknown_fields));
         }
@@ -380,6 +387,7 @@ fn attempt(
     hour: Hour,
     temporary: &Path,
     scratch: &Path,
+    data_dir: &Path,
     clock: &dyn Clock,
 ) -> Result<Attempt, Failure> {
     // Steps 2 and 3: the request, with a new token taken once where a cached
@@ -415,16 +423,189 @@ fn attempt(
     }
 
     let meta = snapshot::SnapshotMeta {
+        previous: None,
+        small_allowed: false,
         hour: hour.start().expect("an hour in range"),
         last_modified: response.last_modified,
         fetched_at,
     };
-    let summary = snapshot::write_parquet(response.body, &meta, temporary, scratch)?;
+    let (previous, unreadable) = previous_held(data_dir, hour)?;
+    let (record, record_error) = match refused::read(data_dir) {
+        Ok(record) => (record, None),
+        Err(detail) => (Vec::new(), Some(detail)),
+    };
+    let in_a_row = refused::small_before(&record, hour) + 1;
+    let meta = snapshot::SnapshotMeta {
+        previous,
+        small_allowed: in_a_row >= SNAPSHOT_TOO_SMALL_RUN,
+        ..meta
+    };
+    // Raised whether the hour is kept or refused.
+    let mut size_warnings: Vec<Report> = unreadable
+        .iter()
+        .map(|file| previous_unreadable(file, previous))
+        .collect();
+    if let Some(detail) = record_error {
+        size_warnings.push(record_unreadable(&detail));
+    }
+    let summary = match snapshot::write_parquet(response.body, &meta, temporary, scratch) {
+        Ok(summary) => summary,
+        Err(Failure::Stop(report)) => {
+            let mut report = *report;
+            if report.reason == "SNAPSHOT_TOO_SMALL" {
+                // An empty snapshot is a gap that counts for nothing and
+                // ends nothing; a small one is the next hour of the run.
+                let empty = report.metadata["listings"] == "0";
+                if !empty {
+                    report = report.with_metadata("refused_in_a_row", in_a_row.to_string());
+                }
+                if let Err(failure) = refused::refuse(data_dir, hour, empty, &record) {
+                    return Err(refusal_unrecorded(failure, report, size_warnings));
+                }
+            }
+            for warning in &size_warnings {
+                warning.log();
+            }
+            return Err(Failure::Stop(Box::new(warned(report, size_warnings))));
+        }
+        Err(other) => return Err(other),
+    };
+    refused::clear(data_dir);
     tracing::info!(rows = summary.rows, "parsed the snapshot");
+    if summary.small {
+        size_warnings.push(shrank(
+            &crate::transform::bronze::hour_name(hour),
+            summary.rows,
+            previous,
+        ));
+    }
     Ok(Attempt::Written(Written {
         last_modified: response.last_modified,
         unknown_fields: summary.unknown_fields.into_iter().collect(),
+        size_warnings,
     }))
+}
+
+/// The record of refused snapshots could not be read, so the run starts again.
+/// The record of a refusal could not be written: the failure is the run's, and
+/// it keeps the refusal's metadata and the run's warnings.
+fn refusal_unrecorded(failure: Failure, refusal: Report, warnings: Vec<Report>) -> Failure {
+    let Failure::Stop(report) = failure else {
+        return failure;
+    };
+    let mut report = *report;
+    for (key, value) in &refusal.metadata {
+        if !report.metadata.contains_key(key) {
+            report = report.with_metadata(key, value);
+        }
+    }
+    let report = report.with_metadata("refused_reason", &refusal.reason);
+    for warning in &warnings {
+        warning.log();
+    }
+    Failure::Stop(Box::new(warned(report, warnings)))
+}
+
+fn record_unreadable(detail: &str) -> Report {
+    Report::warning(
+        "REFUSED_RECORD_UNREADABLE",
+        "The record of refused snapshots could not be read, so the run of small hours starts again.",
+    )
+    .with_metadata("detail", detail)
+}
+
+/// An earlier hour's file could not be read, so the snapshot was judged
+/// against the hour before it, or none.
+fn previous_unreadable(file: &str, used: Option<snapshot::Previous>) -> Report {
+    let report = Report::warning(
+        "PREVIOUS_HOUR_UNREADABLE",
+        "A bronze file of an earlier hour could not be read, so the snapshot's size was judged against an earlier one.",
+    )
+    .with_metadata("file", file);
+    match used {
+        Some(p) => {
+            report.with_metadata("compared_with", crate::transform::bronze::hour_name(p.hour))
+        }
+        None => report,
+    }
+}
+
+/// A snapshot under the share was kept after the run of hours in a row.
+fn shrank(hour: &str, listings: u64, previous: Option<snapshot::Previous>) -> Report {
+    let mut report = Report::warning(
+        "SNAPSHOT_SHRANK",
+        &format!(
+            "The snapshot has fewer listings than {SNAPSHOT_SHARE_LEAST_PERCENT}% of the last held hour's for {SNAPSHOT_TOO_SMALL_RUN} hours in a row, so it is kept as a real drop and is the yardstick from now."
+        ),
+    )
+    .with_metadata("hour", hour)
+    .with_metadata("listings", listings.to_string())
+    .with_metadata("share", format!("{SNAPSHOT_SHARE_LEAST_PERCENT}%"))
+    .with_metadata("run", SNAPSHOT_TOO_SMALL_RUN.to_string());
+    if let Some(p) = previous {
+        report = report
+            .with_metadata("previous_listings", p.listings.to_string())
+            .with_metadata("previous_hour", crate::transform::bronze::hour_name(p.hour));
+    }
+    report
+}
+
+/// The latest hour bronze holds before `hour` whose file can be read, with its
+/// listing count, and the names of the later files before `hour` that could
+/// not be. A folder that cannot be read, or DuckDB failing to open, fails the
+/// run (`bronze::hours` says how); with no readable file there is no earlier
+/// hour. A file of an hour after `hour` is not an earlier one.
+fn previous_held(
+    data_dir: &Path,
+    hour: Hour,
+) -> Result<(Option<snapshot::Previous>, Vec<String>), Failure> {
+    previous_held_with(data_dir, hour, duckdb::Connection::open_in_memory)
+}
+
+/// [`previous_held`], DuckDB opened by `open`.
+fn previous_held_with(
+    data_dir: &Path,
+    hour: Hour,
+    open: impl FnOnce() -> duckdb::Result<duckdb::Connection>,
+) -> Result<(Option<snapshot::Previous>, Vec<String>), Failure> {
+    let mut earlier: Vec<Hour> = crate::transform::bronze::hours(data_dir)?
+        .into_iter()
+        .filter(|h| *h < hour)
+        .collect();
+    earlier.reverse();
+    let connection = open().map_err(|e| {
+        Failure::stop(
+            ErrorType::TechnicalFundamental,
+            "PREVIOUS_HOUR_READ_FAILED",
+            "DuckDB could not be opened to read the bronze files of the earlier hours.",
+        )
+        .with_metadata("detail", e.to_string())
+    })?;
+    let mut unreadable = Vec::new();
+    for held in earlier {
+        let file = crate::transform::bronze::path(data_dir, held);
+        let counted: Result<i64, _> = connection.query_row(
+            &format!(
+                "SELECT count(*) FROM read_parquet({})",
+                snapshot::quoted(&file.to_string_lossy())
+            ),
+            [],
+            |row| row.get(0),
+        );
+        match counted.ok().and_then(|n| u64::try_from(n).ok()) {
+            Some(listings) => {
+                return Ok((
+                    Some(snapshot::Previous {
+                        hour: held,
+                        listings,
+                    }),
+                    unreadable,
+                ));
+            }
+            None => unreadable.push(window::file_name(held)),
+        }
+    }
+    Ok((None, unreadable))
 }
 
 #[cfg(test)]
