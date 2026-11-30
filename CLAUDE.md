@@ -13,7 +13,7 @@
   here.
 - **Records are in the live checkout.**
   - `records/` and `applications/` paths are read and changed in the programme
-    repository's live checkout, never in the pinned submodule.
+    repository's live checkout.
   - The checkout is beside this repository's main worktree at `../programme`
     or wherever `PROGRAMME_DIR` says. Changes go on its `main`; a cloud session
     makes them by a short-lived pull request.
