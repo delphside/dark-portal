@@ -6,6 +6,7 @@
 //! [`transform`] is `dp transform`, over the [`lake`]; [`export`] is `dp export`,
 //! [`hourly`] is `dp hourly`, which runs them all, and [`daily`] is `dp daily`.
 
+pub mod adhoc;
 mod bound;
 pub mod cli;
 pub mod collect;

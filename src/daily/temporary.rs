@@ -8,9 +8,9 @@
 //! window and the last request that can start in it; an item run's, with its
 //! fetch's end ([`fetch_end`]). Any other `*.tmp` is left by a run that is gone.
 //!
-//! **The record of refused snapshots** is written under a temporary name of the
-//! run's own, which says no time either, so it is told by its age as a spill
-//! folder is.
+//! **The record of refused snapshots** and **the copy of the catalog for ad hoc
+//! sessions** are each written under a temporary name of the run's own, which
+//! says no time either, so each is told by its age as a spill folder is.
 //!
 //! **A DuckDB spill folder** ([`crate::lake::Spill`]) is named for its process and a random
 //! suffix, and says no time, and a pid says nothing across containers. It is
@@ -87,21 +87,34 @@ fn clear_in(
     Ok(removed)
 }
 
-/// Removes the temporary files of the record of refused snapshots that nothing
-/// has touched since [`SPILL_STALE_AFTER`] before `now`, as a spill folder is
-/// told: their names say no time. A file whose age cannot be read is left.
-fn clear_record_temporaries(data_dir: &Path, now: DateTime<Utc>) -> Result<usize, Failure> {
-    let entries = match std::fs::read_dir(refused::folder(data_dir)) {
+/// Removes the temporary files in `folder` that `is_temporary` names and that
+/// nothing has touched since [`SPILL_STALE_AFTER`] before `now`, as a spill
+/// folder is told: their names say no time. A file whose age cannot be read is
+/// left.
+fn clear_aged(
+    folder: &Path,
+    is_temporary: fn(&str) -> bool,
+    now: DateTime<Utc>,
+) -> Result<usize, Failure> {
+    let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(io_failure(&e, "reading the folder of the refused record")),
+        // Not there, or something else where the folder belongs: no file of ours.
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(0);
+        }
+        Err(e) => return Err(io_failure(&e, "reading a folder of temporary files")),
     };
     let mut removed = 0;
     for entry in entries.flatten() {
         let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
             continue;
         };
-        if !refused::is_temporary(&entry.file_name().to_string_lossy())
+        if !is_temporary(&entry.file_name().to_string_lossy())
             || DateTime::<Utc>::from(modified) + chrono_of(SPILL_STALE_AFTER) > now
         {
             continue;
@@ -159,7 +172,12 @@ pub(crate) fn clear_stale(data_dir: &Path, now: DateTime<Utc>) -> Result<Cleared
     Ok(Cleared {
         files: clear_in(&bronze_dir(data_dir), now, snapshot_writable_until)?
             + clear_in(&items_dir(data_dir), now, items_writable_until)?
-            + clear_record_temporaries(data_dir, now)?,
+            + clear_aged(&refused::folder(data_dir), refused::is_temporary, now)?
+            + clear_aged(
+                &crate::adhoc::folder(data_dir),
+                crate::adhoc::is_temporary,
+                now,
+            )?,
         spill_folders: clear_spill(&scratch_dir(data_dir), now)?,
     })
 }

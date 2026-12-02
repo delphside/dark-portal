@@ -1,0 +1,196 @@
+#!/usr/bin/env bats
+# `deploy/dp-adhoc` with a docker that is a script: the limits it passes, the
+# read-only mounts, the single copy of the catalog it opens, and the clear
+# failures (docs/5.3.2 *An ad hoc session*). What only a real lake shows (DuckLake
+# attached READ_ONLY against the copy, a runaway query stopped while the hourly
+# job carries on) is E5's.
+
+setup() {
+    dir=$BATS_TEST_TMPDIR
+    mkdir -p "$dir/bin" "$dir/data/lake/data" "$dir/data/lake/adhoc" "$dir/data/bronze" "$dir/data/state/duckdb-tmp"
+    echo "the single copy" > "$dir/data/lake/adhoc/catalog.sqlite"
+    cat > "$dir/bin/docker" <<'DOCKER'
+#!/usr/bin/env bash
+case "$1" in
+    info) exit "${FAKE_INFO_STATUS:-0}" ;;
+    run)
+        shift
+        printf '%s\n' "$@" > "$FAKE_LOG"
+        # The spill folder is there while the session runs: the one read-write mount.
+        for argument in "$@"; do
+            case "$argument" in
+                */duckdb-tmp/adhoc-*:*) [ -d "${argument%%:*}" ] && echo "${argument%%:*}" > "$FAKE_SPILL" ;;
+            esac
+        done
+        exit "${FAKE_RUN_STATUS:-0}"
+        ;;
+esac
+DOCKER
+    chmod +x "$dir/bin/docker"
+    # The folder is made over to the container's user; a script says to whom.
+    cat > "$dir/bin/chown" <<'CHOWN'
+#!/usr/bin/env bash
+echo "$@" >> "$FAKE_CHOWN"
+exit "${FAKE_CHOWN_STATUS:-0}"
+CHOWN
+    chmod +x "$dir/bin/chown"
+    export FAKE_CHOWN="$dir/chown" FAKE_LOG="$dir/log" FAKE_SPILL="$dir/spill"
+    export PATH="$dir/bin:$PATH"
+    export DP_IMAGE=dp:test DP_ENV_FILE="$dir/test.env" DP_RUN_USER=1000:1000
+    export DP_ADHOC_CONTAINER_MEMORY=3g DP_CONTAINER_MEMORY=2g DP_DATA_DIR="$dir/data"
+    export DP_ADHOC_MEMORY_LIMIT=4GB DP_ADHOC_THREADS=2
+}
+
+adhoc() {
+    run "$BATS_TEST_DIRNAME/../dp-adhoc" "$@" < /dev/null
+}
+
+@test "the container is bounded by the operating system from the settings" {
+    adhoc
+    [ "$status" -eq 0 ]
+    grep -qx -- '--memory' "$FAKE_LOG"
+    grep -qx -- '3g' "$FAKE_LOG"
+    ! grep -qx -- '2g' "$FAKE_LOG"
+    grep -qx -- '--oom-score-adj' "$FAKE_LOG"
+    grep -qx -- '1000' "$FAKE_LOG"
+    grep -qx -- '--pids-limit' "$FAKE_LOG"
+    grep -qx -- '256' "$FAKE_LOG"
+    grep -qx -- '--memory-swap' "$FAKE_LOG"
+    grep -qx -- '--cpus' "$FAKE_LOG"
+    grep -qx -- '2' "$FAKE_LOG"
+    grep -qx -- '--cpu-shares' "$FAKE_LOG"
+    grep -qx -- '--network' "$FAKE_LOG"
+    grep -qx -- 'none' "$FAKE_LOG"
+    grep -qx -- '--entrypoint' "$FAKE_LOG"
+    grep -qx -- '1000:1000' "$FAKE_LOG"
+}
+
+@test "DuckDB's own limits are set from the settings, locked, and the shell is safe" {
+    adhoc
+    [ "$status" -eq 0 ]
+    grep -qx -- '-safe' "$FAKE_LOG"
+    grep -qx "SET memory_limit = '4GB'" "$FAKE_LOG"
+    grep -qx "SET threads = 2" "$FAKE_LOG"
+    [ "$(tail -n 1 "$FAKE_LOG")" = "SET lock_configuration = true" ]
+    grep -qx "ATTACH 'ducklake:sqlite:$DP_DATA_DIR/lake/adhoc/catalog.sqlite' AS lake (DATA_PATH '$DP_DATA_DIR/lake/data/', READ_ONLY)" "$FAKE_LOG"
+    grep -qx "SET autoinstall_known_extensions = false" "$FAKE_LOG"
+}
+
+@test "the lake's data, bronze and the copy's folder are mounted read-only and nothing else is" {
+    adhoc
+    [ "$status" -eq 0 ]
+    grep -qx -- "$DP_DATA_DIR/lake/data:$DP_DATA_DIR/lake/data:ro" "$FAKE_LOG"
+    grep -qx -- "$DP_DATA_DIR/bronze:$DP_DATA_DIR/bronze:ro" "$FAKE_LOG"
+    grep -qx -- "$DP_DATA_DIR/lake/adhoc:$DP_DATA_DIR/lake/adhoc:ro" "$FAKE_LOG"
+    [ "$(grep -c ':ro$' "$FAKE_LOG")" -eq 3 ]
+    ! grep -q "lock" "$FAKE_LOG"
+    ! grep -q -- '--env-file' "$FAKE_LOG"
+}
+
+@test "the session's spill folder is its one writable mount, set as temp_directory, and is removed on exit" {
+    adhoc
+    [ "$status" -eq 0 ]
+    spill=$(cat "$FAKE_SPILL")
+    [[ "$spill" == "$DP_DATA_DIR/state/duckdb-tmp/adhoc-"* ]]
+    grep -qx -- "$spill:$spill" "$FAKE_LOG"
+    [ "$(grep -c -- '--volume' "$FAKE_LOG")" -eq 4 ]
+    [ "$(grep -c ':ro$' "$FAKE_LOG")" -eq 3 ]
+    grep -qx "SET temp_directory = '$spill'" "$FAKE_LOG"
+    # Set before the configuration is locked.
+    [ "$(grep -n "temp_directory" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "lock_configuration" "$FAKE_LOG" | cut -d: -f1)" ]
+    [ ! -e "$spill" ]
+}
+
+@test "the spill folder is made over to the container's user, and a failed chown is exit 2" {
+    adhoc
+    [ "$status" -eq 0 ]
+    [ "$(cat "$FAKE_CHOWN")" = "1000:1000 $(cat "$FAKE_SPILL")" ]
+
+    rm -f "$FAKE_LOG"
+    FAKE_CHOWN_STATUS=1 adhoc
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"cannot make the spill folder"* ]]
+    [ ! -f "$FAKE_LOG" ]
+    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
+}
+
+@test "a missing spill root is refused with exit 2 and not made" {
+    rmdir "$DP_DATA_DIR/state/duckdb-tmp"
+    adhoc
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"does not exist"* ]]
+    [ ! -e "$DP_DATA_DIR/state/duckdb-tmp" ]
+    [ ! -f "$FAKE_LOG" ]
+}
+
+@test "the spill folder is removed when the session fails too" {
+    FAKE_RUN_STATUS=137 adhoc
+    [ "$status" -eq 70 ]
+    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
+}
+
+@test "the session takes no copy of its own and leaves nothing behind, the single copy untouched" {
+    before=$(find "$DP_DATA_DIR" | sort)
+    adhoc
+    [ "$status" -eq 0 ]
+    [ "$(find "$DP_DATA_DIR" | sort)" = "$before" ]
+    [ "$(cat "$DP_DATA_DIR/lake/adhoc/catalog.sqlite")" = "the single copy" ]
+}
+
+@test "a session's failure leaves nothing behind either" {
+    FAKE_RUN_STATUS=137 adhoc
+    [ "$status" -eq 70 ]
+}
+
+@test "no copy yet exits 2 and says so, with no container run" {
+    rm "$DP_DATA_DIR/lake/adhoc/catalog.sqlite"
+    adhoc
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"no copy of the lake's catalog yet"* ]]
+    [ ! -f "$FAKE_LOG" ]
+}
+
+@test "a missing data folder exits 2 and says so" {
+    rmdir "$DP_DATA_DIR/lake/data"
+    adhoc
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"data folder is not there"* ]]
+}
+
+@test "a setting missing or malformed exits 2" {
+    for variable in DP_IMAGE DP_ENV_FILE DP_RUN_USER DP_ADHOC_CONTAINER_MEMORY DP_DATA_DIR \
+        DP_ADHOC_MEMORY_LIMIT DP_ADHOC_THREADS; do
+        run env -u "$variable" "$BATS_TEST_DIRNAME/../dp-adhoc" < /dev/null
+        [ "$status" -eq 2 ]
+        [[ "$output" == *"$variable is not set"* ]]
+    done
+    DP_ADHOC_THREADS=0 adhoc
+    [ "$status" -eq 2 ]
+    DP_ADHOC_MEMORY_LIMIT="4GB'; DROP" adhoc
+    [ "$status" -eq 2 ]
+}
+
+@test "an unreachable daemon exits 75 and docker's 125 is 2" {
+    FAKE_INFO_STATUS=1 adhoc
+    [ "$status" -eq 75 ]
+    FAKE_RUN_STATUS=125 adhoc
+    [ "$status" -eq 2 ]
+}
+
+@test "an argument or an unknown option exits 64, and --help exits 0" {
+    adhoc extra
+    [ "$status" -eq 64 ]
+    adhoc --nope
+    [ "$status" -eq 64 ]
+    adhoc --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"read-only"* ]]
+}
+
+@test "the launcher does not nice the docker client, which bounds nothing" {
+    ! grep -n "nice" "$BATS_TEST_DIRNAME/../dp-adhoc" | grep -v '^[0-9]*:#'
+}
+
+@test "the launcher takes no lock" {
+    ! grep -n "flock\|DP_LOCK_FILE\|dp.lock" "$BATS_TEST_DIRNAME/../dp-adhoc" | grep -v '^[0-9]*:#'
+}
