@@ -38,16 +38,16 @@
 # DP_ADHOC_CONTAINER_MEMORY, DP_DATA_DIR, DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS
 # (docs/5.4.1). It needs `docker`.
 #
-# Exits (programme docs/1.10 *What a script's exit status means*), where
-# DuckDB's own statuses pass through:
+# Exits (programme docs/1.10 *What a script's exit status means*), where the
+# session's own 0, 1 (DuckDB's) and 130 (an interrupt's) pass through:
 #   0   the session ended
 #   2   stopped on a fundamental error: a setting needed is missing, there is
 #       no copy of the catalog yet, the spill root `state/duckdb-tmp` is
 #       missing, the spill folder cannot be made over to DP_RUN_USER (a failed
 #       chown), docker unable to run the container (its 125 to 127)
 #   64  usage error
-#   70  unexpected error: an exit status from the container that is none of the
-#       above, such as a kill's 137
+#   70  unexpected error: any other exit status from the container, such as a
+#       kill's 137 or a 2
 #   75  temporary failure: the docker daemon is unreachable; retry
 
 set -euo pipefail
