@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Opens an interactive, read-only DuckDB session over the lake, in the release's
+# image, beside the hourly and daily jobs (docs/5.1.1 *Writing jobs take
+# turns*, docs/5.3.2 *An ad hoc session*).
+#
+#   dp-adhoc
+#   dp-adhoc --help
+#
+# It opens the one copy of the lake's catalog, `lake/adhoc/catalog.sqlite`,
+# which `dp hourly` and `dp daily` refresh after their commits (docs/5.4.2 *The
+# ad hoc copy*): DuckLake attached READ_ONLY against it, with the lake's data
+# files and bronze mounted read-only at their own paths. The session sees the
+# lake as of the copy; a copy renamed into place while it is open does not
+# change what it reads, since it holds the old file open. It takes no copy of
+# its own, takes no lock, and changes nothing a job reads or writes.
+#
+# The container is bounded by the operating system, not by what is typed in it:
+# `--memory` and `--memory-swap` from DP_ADHOC_CONTAINER_MEMORY (its own cap,
+# not the jobs'), `--oom-score-adj 1000` so that under host memory pressure the
+# kernel kills the session before a job, `--pids-limit`, `--cpus` from
+# DP_ADHOC_THREADS, a low CPU weight so the jobs win, no network and no
+# capabilities. Inside, DuckDB's `memory_limit` and `threads` come from
+# DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS, so it spills before the hard cap.
+# `SET` cannot change them (`lock_configuration`), and the shell runs with
+# `-safe`, so `.shell` and `.open` cannot undo them.
+#
+# The one thing the session writes is its spill folder, `adhoc-XXXXXX` under
+# the data folder's `state/duckdb-tmp/` (where the jobs' spill folders are),
+# mounted read-write and set as DuckDB's `temp_directory`. It is made here and
+# removed on exit; one a kill leaves is swept by `dp daily` as any spill folder
+# is. The folder is made over to DP_RUN_USER (`chown`), so the launcher may run
+# as root or as that user.
+#
+# The path of the copy repeats `src/adhoc.rs`'s `copy_path` and `lake/mod.rs`'s
+# `catalog_file`, which a shell script cannot share.
+#
+# It reads DP_IMAGE, DP_ENV_FILE (for the environment's name), DP_RUN_USER,
+# DP_ADHOC_CONTAINER_MEMORY, DP_DATA_DIR, DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS
+# (docs/5.4.1). It needs `docker`.
+#
+# Exits (programme docs/1.10 *What a script's exit status means*), where
+# DuckDB's own statuses pass through:
+#   0   the session ended
+#   2   stopped on a fundamental error: a setting needed is missing, there is
+#       no copy of the catalog yet, the spill root `state/duckdb-tmp` is
+#       missing, the spill folder cannot be made over to DP_RUN_USER (a failed
+#       chown), docker unable to run the container (its 125 to 127)
+#   64  usage error
+#   70  unexpected error: an exit status from the container that is none of the
+#       above, such as a kill's 137
+#   75  temporary failure: the docker daemon is unreachable; retry
+
+set -euo pipefail
+
+usage() {
+    sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'
+}
+
+die() {
+    local status=$1
+    shift
+    echo "dp-adhoc: $*" >&2
+    exit "$status"
+}
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    "") ;;
+    -*)
+        echo "dp-adhoc: unknown option $1" >&2
+        echo "usage: dp-adhoc; dp-adhoc --help lists the statuses" >&2
+        exit 64
+        ;;
+    *)
+        echo "dp-adhoc: takes no arguments: $1" >&2
+        exit 64
+        ;;
+esac
+
+need() {
+    if [[ -z "${!1:-}" ]]; then
+        die 2 "$1 is not set"
+    fi
+}
+for variable in DP_IMAGE DP_ENV_FILE DP_RUN_USER DP_ADHOC_CONTAINER_MEMORY \
+    DP_DATA_DIR DP_ADHOC_MEMORY_LIMIT DP_ADHOC_THREADS; do
+    need "$variable"
+done
+if [[ ! "$DP_ADHOC_THREADS" =~ ^[1-9][0-9]*$ ]]; then
+    die 2 "DP_ADHOC_THREADS is not a whole number above 0: $DP_ADHOC_THREADS"
+fi
+# The values go into SQL text and docker arguments: a size, nothing else.
+if [[ ! "$DP_ADHOC_MEMORY_LIMIT" =~ ^[0-9]+(\.[0-9]+)?[A-Za-z]*$ ]]; then
+    die 2 "DP_ADHOC_MEMORY_LIMIT is not a size such as 4GB: $DP_ADHOC_MEMORY_LIMIT"
+fi
+
+env_name=$(basename "$DP_ENV_FILE" .env)
+if [[ ! "$env_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+    die 2 "DP_ENV_FILE is not <environment>.env: $DP_ENV_FILE"
+fi
+
+lake_data="$DP_DATA_DIR/lake/data"
+copy_dir="$DP_DATA_DIR/lake/adhoc"
+copy="$copy_dir/catalog.sqlite"
+bronze="$DP_DATA_DIR/bronze"
+if [[ ! -f "$copy" ]]; then
+    die 2 "there is no copy of the lake's catalog yet: $copy does not exist; dp hourly makes it after its first commit"
+fi
+if [[ ! -d "$lake_data" ]]; then
+    die 2 "the lake's data folder is not there: $lake_data does not exist"
+fi
+
+if ! docker info > /dev/null 2>&1; then
+    die 75 "the docker daemon is unreachable"
+fi
+
+# The session's own spill folder: 0700, and made over to the container's user,
+# since this is often run as root and the folder would be root's. The parent is
+# the jobs' spill root; it is not made here, as root would own it.
+spill_root="$DP_DATA_DIR/state/duckdb-tmp"
+if [[ ! -d "$spill_root" ]]; then
+    die 2 "the spill folder's parent $spill_root does not exist; a job makes it, so no job has run here yet"
+fi
+spill=$(mktemp -d "$spill_root/adhoc-XXXXXX") || die 2 "cannot make a spill folder in $spill_root"
+trap 'rm -rf "$spill"' EXIT
+chown "$DP_RUN_USER" "$spill" || die 2 "cannot make the spill folder $spill over to $DP_RUN_USER"
+
+docker_args=(
+    --rm --init
+    --name "dp-adhoc-${env_name}-$$"
+    --user "$DP_RUN_USER"
+    --memory "$DP_ADHOC_CONTAINER_MEMORY" --memory-swap "$DP_ADHOC_CONTAINER_MEMORY"
+    --oom-score-adj 1000 --pids-limit 256
+    --cpus "$DP_ADHOC_THREADS" --cpu-shares 64
+    --read-only --tmpfs /tmp --cap-drop ALL
+    --security-opt no-new-privileges
+    --network none
+    --volume "$copy_dir:$copy_dir:ro"
+    --volume "$lake_data:$lake_data:ro"
+    --volume "$bronze:$bronze:ro"
+    --volume "$spill:$spill"
+    --entrypoint /usr/local/bin/duckdb
+)
+# An interactive prompt needs a terminal; a script piping SQL in does not.
+if [[ -t 0 ]]; then
+    docker_args+=(--interactive --tty)
+else
+    docker_args+=(--interactive)
+fi
+
+# The session's start-up, run before it reads anything. The configuration is
+# locked last, so the limits stay.
+duckdb_args=(
+    # E5: if -safe refuses the ATTACH or the Parquet reads, delete the next
+    # line; the container's caps stay as the protection (docs/5.3.2).
+    -safe
+    -cmd "SET autoinstall_known_extensions = false"
+    -cmd "SET autoload_known_extensions = false"
+    -cmd "LOAD ducklake"
+    -cmd "LOAD sqlite"
+    -cmd "SET memory_limit = '$DP_ADHOC_MEMORY_LIMIT'"
+    -cmd "SET threads = $DP_ADHOC_THREADS"
+    -cmd "SET temp_directory = '$spill'"
+    -cmd "ATTACH 'ducklake:sqlite:$copy' AS lake (DATA_PATH '$lake_data/', READ_ONLY)"
+    -cmd "USE lake"
+    -cmd "SET lock_configuration = true"
+)
+
+status=0
+docker run "${docker_args[@]}" "$DP_IMAGE" "${duckdb_args[@]}" || status=$?
+
+case "$status" in
+    0 | 1 | 130) exit "$status" ;;
+    125 | 126 | 127) die 2 "docker could not run the container (status $status)" ;;
+    *) die 70 "the container ended with status $status" ;;
+esac

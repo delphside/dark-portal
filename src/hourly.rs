@@ -1,4 +1,5 @@
-//! `dp hourly`: `collect`, `items`, `transform` and `export`, in that order,
+//! `dp hourly`: `collect`, `items`, `transform`, `export` and the ad hoc copy of
+//! the catalog, in that order,
 //! every later step run whatever `collect` returned. The order and the lock are
 //! 5.1.1 *The hourly run* (`docs/5.1.1-architecture.md`); the exit is 5.2.1
 //! *When it fails* (`docs/5.2.1-collection.md`).
@@ -27,6 +28,8 @@ pub(crate) struct Steps<'a> {
     pub transform: &'a dyn Fn(&Lock) -> Report,
     /// `dp export`.
     pub export: &'a dyn Fn(&Lock) -> Report,
+    /// The ad hoc copy of the catalog, last, after everything committed.
+    pub adhoc: &'a dyn Fn(&Lock) -> Report,
 }
 
 /// Runs `dp hourly` on the production lake and Blizzard.
@@ -82,6 +85,7 @@ pub(crate) fn run_hooked(
             let report = export::run_locked_with(config, clock, backend, held, times, write);
             bound::finish(times, report)
         },
+        adhoc: &|held| crate::adhoc::step(&config.data_dir, held),
     };
     run_steps(config, clock, &steps)
 }
@@ -129,6 +133,10 @@ pub(crate) fn run_steps(config: &Config, clock: &dyn Clock, steps: &Steps<'_>) -
             results.push((
                 "export",
                 timed(&mut timings, "export", &|| (steps.export)(&held)),
+            ));
+            results.push((
+                "adhoc",
+                timed(&mut timings, "adhoc", &|| (steps.adhoc)(&held)),
             ));
         }
         Err(failure) => {

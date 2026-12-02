@@ -316,6 +316,13 @@ impl Steps<'_> {
             Err(failure) => errors.push(carried(failure, "clearing temporary files")),
         }
         bound::record(&mut report, self.clock, "temporary", started);
+        // The expiry changed the catalog: the ad hoc copy follows it.
+        let started = self.clock.now();
+        if let Some(warning) = crate::adhoc::refresh(&config.data_dir, self.held) {
+            warning.log();
+            warnings.push(warning);
+        }
+        bound::record(&mut report, self.clock, "adhoc", started);
         let started = self.clock.now();
         let not_found = self.ask_again(deadline, &mut errors);
         report = report.with_metadata("items_asked_again", not_found.to_string());
