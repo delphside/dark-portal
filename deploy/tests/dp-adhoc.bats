@@ -93,6 +93,7 @@ adhoc() {
     grep -x -A1 -- '--cap-drop' "$FAKE_LOG" | grep -qx 'ALL'
     grep -x -A1 -- '--security-opt' "$FAKE_LOG" | grep -qx 'no-new-privileges'
     grep -qx -- '--read-only' "$FAKE_LOG"
+    grep -x -A1 -- '--tmpfs' "$FAKE_LOG" | grep -qx '/tmp'
     grep -x -A1 -- '--network' "$FAKE_LOG" | grep -qx 'none'
 }
 
