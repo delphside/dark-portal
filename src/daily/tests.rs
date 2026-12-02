@@ -2698,6 +2698,69 @@ fn daily_removes_a_stale_temporary_file_of_the_refused_record_and_keeps_a_young_
 }
 
 #[test]
+fn daily_refreshes_the_ad_hoc_copy_after_its_expiry_and_a_failed_copy_only_warns() {
+    let w = world("daily-adhoc-copy");
+    fs::create_dir_all(w.config.data_dir.join("lake")).unwrap();
+    fs::write(w.config.data_dir.join("lake/catalog.sqlite"), "catalog").unwrap();
+    let report = go(&w);
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert!(report.metadata.contains_key("adhoc_seconds"), "{report:?}");
+    assert_eq!(
+        fs::read_to_string(crate::adhoc::copy_path(&w.config.data_dir)).unwrap(),
+        "catalog"
+    );
+
+    let w = world("daily-adhoc-copy-fails");
+    fs::create_dir_all(w.config.data_dir.join("lake")).unwrap();
+    fs::write(w.config.data_dir.join("lake/catalog.sqlite"), "catalog").unwrap();
+    fs::write(w.config.data_dir.join("lake/adhoc"), "a file").unwrap();
+    let report = go(&w);
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert_eq!(
+        report.metadata["warnings"], "ADHOC_COPY_FAILED",
+        "{report:?}"
+    );
+}
+
+#[test]
+fn daily_removes_a_stale_temporary_file_of_the_ad_hoc_copy_and_keeps_the_copy() {
+    let w = world("daily-adhoc-tmp");
+    let now: DateTime<Utc> = NOW.parse().unwrap();
+    let folder = crate::adhoc::folder(&w.config.data_dir);
+    fs::create_dir_all(&folder).unwrap();
+    let old = folder.join("catalog.sqlite.1-0123456789abcdef.tmp");
+    let young = folder.join("catalog.sqlite.2-0123456789abcdef.tmp");
+    let copy = folder.join("catalog.sqlite");
+    let stale = DAILY_RUN_TIME_LIMIT + TEMPORARY_FILE_MARGIN + secs(1);
+    for (file, age) in [(&old, stale), (&young, secs(1)), (&copy, stale)] {
+        fs::write(file, b"x").unwrap();
+        let touched = std::time::SystemTime::from(now - ChronoDuration::from_std(age).unwrap());
+        fs::File::open(file).unwrap().set_modified(touched).unwrap();
+    }
+    let report = go(&w);
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert!(!old.exists());
+    assert!(young.exists());
+    assert!(copy.exists(), "the copy itself is never swept");
+}
+
+#[test]
+fn daily_removes_an_ad_hoc_sessions_spill_folder_a_kill_left_and_keeps_a_live_ones() {
+    // `dp-adhoc` makes `adhoc-XXXXXX` under the jobs' spill root; the sweep
+    // tells it by age as any spill folder.
+    let w = world("daily-adhoc-spill");
+    let now: DateTime<Utc> = NOW.parse().unwrap();
+    let stale_age = DAILY_RUN_TIME_LIMIT + TEMPORARY_FILE_MARGIN;
+    let dead = spill_folder(&w, "adhoc-aB3dE9", now, stale_age + secs(1));
+    let live = spill_folder(&w, "adhoc-zZ9yX8", now, stale_age - secs(1));
+    let report = go(&w);
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert!(!dead.exists());
+    assert!(live.exists());
+    assert_eq!(report.metadata["spill_folders_removed"], "1");
+}
+
+#[test]
 fn daily_keeps_a_running_jobs_spill_folder() {
     // One touched within the run time limit and margin may be a running job's.
     let (w, [_, _, live]) = spill_folders("daily-spill-live");

@@ -113,9 +113,134 @@ fn run_stubs(w: &World, collect: Report, later: &[Report; 3]) -> (Vec<&'static s
             order.borrow_mut().push("export");
             later[2].clone()
         },
+        adhoc: &|_| Report::ok(),
     };
     let report = run_steps(&w.config, &w.clock, &steps);
     (order.into_inner(), report)
+}
+
+/// Runs the stub steps with the real ad hoc copy last; `transform` runs `commit`.
+fn run_with_copy(w: &World, commit: &dyn Fn()) -> (Vec<&'static str>, Report) {
+    let order = RefCell::new(Vec::new());
+    let steps = Steps {
+        collect: &|| (Report::ok(), None),
+        items: &|_| Report::ok(),
+        transform: &|_| {
+            commit();
+            order.borrow_mut().push("transform");
+            Report::ok()
+        },
+        export: &|_| {
+            order.borrow_mut().push("export");
+            Report::ok()
+        },
+        adhoc: &|held| {
+            order.borrow_mut().push("adhoc");
+            crate::adhoc::step(&w.config.data_dir, held)
+        },
+    };
+    let report = run_steps(&w.config, &w.clock, &steps);
+    (order.into_inner(), report)
+}
+
+fn catalog_file(w: &World) -> PathBuf {
+    w.config.data_dir.join("lake/catalog.sqlite")
+}
+
+fn write_catalog(w: &World, text: &str) {
+    std::fs::create_dir_all(w.config.data_dir.join("lake")).unwrap();
+    std::fs::write(catalog_file(w), text).unwrap();
+}
+
+#[test]
+fn the_ad_hoc_copy_is_written_after_the_commit_and_matches_the_catalog() {
+    let w = World::new("adhoc-copy-after");
+    write_catalog(&w, "catalog as of the last hour");
+    let (order, report) = run_with_copy(&w, &|| {
+        write_catalog(&w, "catalog after this hour's commit")
+    });
+    assert_eq!(order, ["transform", "export", "adhoc"]);
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert!(report.metadata.contains_key("adhoc_seconds"));
+    assert_eq!(
+        std::fs::read_to_string(crate::adhoc::copy_path(&w.config.data_dir)).unwrap(),
+        "catalog after this hour's commit"
+    );
+}
+
+#[test]
+fn the_ad_hoc_copy_is_replaced_whole_and_one_copy_is_left_with_no_temporary() {
+    use std::io::Read;
+    let w = World::new("adhoc-copy-atomic");
+    write_catalog(&w, "first");
+    run_with_copy(&w, &|| ());
+    let copy = crate::adhoc::copy_path(&w.config.data_dir);
+    // A session has the copy open when the next hour's lands.
+    let mut open = std::fs::File::open(&copy).unwrap();
+    write_catalog(&w, "second, and longer");
+    run_with_copy(&w, &|| ());
+    let mut old = String::new();
+    open.read_to_string(&mut old).unwrap();
+    assert_eq!(old, "first", "the open handle keeps the old file");
+    assert_eq!(
+        std::fs::read_to_string(&copy).unwrap(),
+        "second, and longer"
+    );
+    let left: Vec<_> = std::fs::read_dir(copy.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["catalog.sqlite"]);
+}
+
+#[test]
+fn a_failed_ad_hoc_copy_is_a_warning_the_hour_succeeds_and_the_old_copy_stays() {
+    let w = World::new("adhoc-copy-fails");
+    write_catalog(&w, "first");
+    run_with_copy(&w, &|| ());
+    let copy = crate::adhoc::copy_path(&w.config.data_dir);
+    // A journal beside the catalog: a writer died in it, and it is not copied.
+    write_catalog(&w, "second");
+    std::fs::write(w.config.data_dir.join("lake/catalog.sqlite-journal"), "x").unwrap();
+    let (_, report) = run_with_copy(&w, &|| ());
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert_eq!(
+        report
+            .raised()
+            .iter()
+            .map(|r| r.reason.as_str())
+            .collect::<Vec<_>>(),
+        ["ADHOC_COPY_FAILED"]
+    );
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "first");
+    assert!(report.errors.is_empty());
+
+    // So is a write-ahead log beside it.
+    std::fs::remove_file(w.config.data_dir.join("lake/catalog.sqlite-journal")).unwrap();
+    std::fs::write(w.config.data_dir.join("lake/catalog.sqlite-wal"), "x").unwrap();
+    let (_, report) = run_with_copy(&w, &|| ());
+    assert_eq!(
+        report.metadata["warnings"], "ADHOC_COPY_FAILED",
+        "{report:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "first");
+
+    // A folder that cannot be made is the same.
+    let w = World::new("adhoc-copy-no-folder");
+    write_catalog(&w, "first");
+    std::fs::write(w.config.data_dir.join("lake/adhoc"), "a file").unwrap();
+    let (_, report) = run_with_copy(&w, &|| ());
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert_eq!(report.metadata["warnings"], "ADHOC_COPY_FAILED");
+}
+
+#[test]
+fn with_no_catalog_there_is_nothing_to_copy_and_no_warning() {
+    let w = World::new("adhoc-copy-none");
+    let (_, report) = run_with_copy(&w, &|| ());
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert!(report.raised().is_empty(), "{report:?}");
+    assert!(!crate::adhoc::copy_path(&w.config.data_dir).exists());
 }
 
 #[test]
@@ -204,6 +329,7 @@ fn the_report_has_the_time_of_each_step() {
             w.clock.sleep(took("export"));
             Report::ok()
         },
+        adhoc: &|_| Report::ok(),
     };
     let report = run_steps(&w.config, &w.clock, &steps);
     for (step, seconds) in sleeps {
@@ -355,6 +481,7 @@ fn hourly_takes_the_lock_for_items_where_collect_took_none() {
             refused_in.borrow_mut().push(refused(&w));
             Report::ok()
         },
+        adhoc: &|_| Report::ok(),
     };
     let report = run_steps(&w.config, &w.clock, &steps);
     assert_eq!(report.outcome, Severity::Ok);
@@ -783,6 +910,7 @@ fn hourly_carries_an_out_of_memory_step_as_exit_3() {
                     Report::ok()
                 }
             },
+            adhoc: &|_| Report::ok(),
         };
         let report = run_steps(&w.config, &w.clock, &steps);
         assert_eq!(code(&report), 3, "{failing}: {report:#?}");

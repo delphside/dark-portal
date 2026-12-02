@@ -486,7 +486,6 @@ fn attempt(
     }))
 }
 
-/// The record of refused snapshots could not be read, so the run starts again.
 /// The record of a refusal could not be written: the failure is the run's, and
 /// it keeps the refusal's metadata and the run's warnings.
 fn refusal_unrecorded(failure: Failure, refusal: Report, warnings: Vec<Report>) -> Failure {
@@ -506,6 +505,7 @@ fn refusal_unrecorded(failure: Failure, refusal: Report, warnings: Vec<Report>) 
     Failure::Stop(Box::new(warned(report, warnings)))
 }
 
+/// The record of refused snapshots could not be read, so the run starts again.
 fn record_unreadable(detail: &str) -> Report {
     Report::warning(
         "REFUSED_RECORD_UNREADABLE",

@@ -219,6 +219,13 @@ fn unavailable(message: &str, doing: &str) -> Failure {
     ))
 }
 
+/// The catalog file of the lake. The one place the path is written in Rust: the
+/// copy for ad hoc sessions ([`crate::adhoc`]) copies it, and `deploy/dp-adhoc`,
+/// a shell script that cannot share this function, repeats the folder.
+pub(crate) fn catalog_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("lake").join("catalog.sqlite")
+}
+
 fn lake_data_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("lake").join("data")
 }
@@ -231,11 +238,7 @@ pub(crate) fn attach_statement(backend: &Backend) -> String {
     match backend {
         Backend::DuckLake { data_dir } => format!(
             "ATTACH 'ducklake:sqlite:{}' AS {CATALOG} (DATA_PATH '{}/')",
-            data_dir
-                .join("lake")
-                .join("catalog.sqlite")
-                .to_string_lossy()
-                .replace('\'', "''"),
+            catalog_file(data_dir).to_string_lossy().replace('\'', "''"),
             lake_data_dir(data_dir)
                 .to_string_lossy()
                 .replace('\'', "''"),
