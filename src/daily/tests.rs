@@ -3080,12 +3080,13 @@ fn daily_export_stopped_part_way_is_written_again_by_the_next_run() {
 // ------------------------------------------------- the timings, early or left
 
 /// The steps' keys a report carries its times under.
-const STEP_KEYS: [&str; 6] = [
+const STEP_KEYS: [&str; 7] = [
     "close_seconds",
     "export_seconds",
     "push_seconds",
     "expiry_seconds",
     "temporary_seconds",
+    "adhoc_seconds",
     "items_retry_seconds",
 ];
 
@@ -3095,10 +3096,10 @@ fn timed_daily(clock: &dyn Clock, attempt: &mut dyn FnMut() -> Report) -> Report
 }
 
 #[test]
-fn daily_after_its_close_reports_all_six_step_seconds_and_attempts_for_a_step_skipped_or_left() {
+fn daily_after_its_close_reports_all_seven_step_seconds_and_attempts_for_a_step_skipped_or_left() {
     // TM, D35.5: once the close has ended every step has its key, a skipped or
     // left one included, near zero; and `attempts` and `total_seconds`.
-    let all_six = |report: &Report, what: &str| {
+    let all_seven = |report: &Report, what: &str| {
         for key in STEP_KEYS {
             assert!(
                 report.metadata.contains_key(key),
@@ -3116,7 +3117,7 @@ fn daily_after_its_close_reports_all_six_step_seconds_and_attempts_for_a_step_sk
         run_with(&w.config, &clock, nowhere(), &w.backend(), None)
     });
     assert_eq!(code(&report), 0, "{report:#?}");
-    all_six(&report, "skipped");
+    all_seven(&report, "skipped");
     assert_eq!(report.metadata["push_seconds"], "0.0");
     assert_eq!(report.metadata["items_retry_seconds"], "0.0");
 
@@ -3132,7 +3133,7 @@ fn daily_after_its_close_reports_all_six_step_seconds_and_attempts_for_a_step_sk
         go_slow(&w, &clock, stub.endpoints(), Some(&bucket), secs(34 * 60))
     });
     assert_eq!(code(&report), 3, "{report:#?}");
-    all_six(&report, "left");
+    all_seven(&report, "left");
     assert_eq!(report.metadata["close_seconds"], "2040.0");
     assert_eq!(report.metadata["push_seconds"], "0.0");
     assert_eq!(report.metadata["items_retry_seconds"], "0.0");
@@ -3153,7 +3154,7 @@ fn daily_after_its_close_reports_all_six_step_seconds_and_attempts_for_a_step_sk
         )
     });
     assert_eq!(code(&report), 3, "{report:#?}");
-    all_six(&report, "failed");
+    all_seven(&report, "failed");
 }
 
 #[test]

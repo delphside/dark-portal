@@ -87,6 +87,26 @@ adhoc() {
     ! grep -q -- '--env-file' "$FAKE_LOG"
 }
 
+@test "the container is hardened: no capabilities, no new privileges, a read-only root, no network" {
+    adhoc
+    [ "$status" -eq 0 ]
+    grep -x -A1 -- '--cap-drop' "$FAKE_LOG" | grep -qx 'ALL'
+    grep -x -A1 -- '--security-opt' "$FAKE_LOG" | grep -qx 'no-new-privileges'
+    grep -qx -- '--read-only' "$FAKE_LOG"
+    grep -x -A1 -- '--network' "$FAKE_LOG" | grep -qx 'none'
+}
+
+@test "the session's own exit status passes through: 0, 1 and an interrupt's 130; others are mapped" {
+    for code in 0 1 130; do
+        FAKE_RUN_STATUS=$code adhoc
+        [ "$status" -eq "$code" ]
+    done
+    FAKE_RUN_STATUS=2 adhoc
+    [ "$status" -eq 70 ]
+    FAKE_RUN_STATUS=137 adhoc
+    [ "$status" -eq 70 ]
+}
+
 @test "the session's spill folder is its one writable mount, set as temp_directory, and is removed on exit" {
     adhoc
     [ "$status" -eq 0 ]
