@@ -189,6 +189,9 @@ adhoc() {
     [ "$status" -eq 2 ]
     DP_ADHOC_MEMORY_LIMIT="4GB'; DROP" adhoc
     [ "$status" -eq 2 ]
+    DP_ENV_FILE="/etc/dp/bad name.env" adhoc
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"DP_ENV_FILE is not <environment>.env"* ]]
 }
 
 @test "an unreachable daemon exits 75 and docker's 125 is 2" {
