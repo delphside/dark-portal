@@ -154,8 +154,9 @@ fi
 # The session's start-up, run before it reads anything. The configuration is
 # locked last, so the limits stay.
 duckdb_args=(
-    # E5: if -safe refuses the ATTACH or the Parquet reads, delete the next
-    # line; the container's caps stay as the protection (docs/5.3.2).
+    # E5: if -safe refuses the ATTACH or the Parquet reads, the owner decides
+    # whether the next line goes; the container's caps then protect alone
+    # (docs/5.3.2).
     -safe
     -cmd "SET autoinstall_known_extensions = false"
     -cmd "SET autoload_known_extensions = false"
