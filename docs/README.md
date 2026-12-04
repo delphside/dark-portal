@@ -24,8 +24,8 @@ programme-wide numbering
 
 | Document | Covers |
 | --- | --- |
-| [5.3.2 Operating](5.3.2-operating.md) | the `.env`, the secrets, the bucket's access and running a host |
-| [5.3.3 Building, releasing and deploying](5.3.3-building-releasing-and-deploying.md) | the environments, the profile, the hooks and the commands |
+| [5.3.2 Operating](5.3.2-operating.md) | installing the units, the `.env`, the secrets and the bucket's access |
+| [5.3.3 Building, releasing and deploying](5.3.3-building-releasing-and-deploying.md) | building, releasing and deploying with Turpin: the commands, the profile and the hooks |
 
 ## 5.4 Reference
 
