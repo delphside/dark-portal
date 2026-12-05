@@ -32,7 +32,8 @@
 # (docs/5.3.2).
 #
 # A `dp` that exits 75 where `current.env` has meanwhile named another image
-# (a deploy, restore or rollback finished) is run once more on the new image.
+# (a deploy, restore or rollback finished) is run once more on the new image,
+# with DP_RESTARTED=1 so that `dp daily` makes one attempt.
 #
 # Exits (programme docs/1.10 *What a script's exit status means*), where `dp`'s
 # own statuses pass through unchanged:
@@ -40,7 +41,8 @@
 #   1   stopped on a business error (dp's)
 #   2   stopped on a fundamental error: a setting this script needs missing, no
 #       image yet (no deploy has written `current.env`), the lock file missing,
-#       docker unable to run the container (its 125 to 127)
+#       a `TURPIN_IMAGE_DP` line in the `.env`, docker unable to run the
+#       container (its 125 to 127)
 #   3   completed with errors, which the next run repeats (dp's)
 #   64  usage error
 #   70  unexpected error: dp's, or an exit status docker passes on that is none
@@ -211,7 +213,9 @@ restarted=false
 while :; do
     status=0
     if [[ "$checked" == true ]]; then
-        docker run "${docker_args[@]}" --env "DP_RUN_IMAGE=$image" "$image" "$subcommand" "$@" || status=$?
+        rerun=()
+        [[ "$restarted" == true ]] && rerun=(--env DP_RESTARTED=1)
+        docker run "${docker_args[@]}" "${rerun[@]}" --env "DP_RUN_IMAGE=$image" "$image" "$subcommand" "$@" || status=$?
     else
         docker run "${docker_args[@]}" "$image" "$subcommand" "$@" || status=$?
     fi
