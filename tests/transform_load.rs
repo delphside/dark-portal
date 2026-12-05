@@ -90,6 +90,8 @@ fn one_hour_of_300_000_listings_against_a_populated_silver() {
         lock_file: dir.join("dp.lock"),
         adhoc_memory_limit: "1GB".to_owned(),
         adhoc_threads: 1,
+        run: dp::guard::RunContext::Unmounted,
+        restarted: false,
     };
     let first = Hour::containing(
         DateTime::parse_from_rfc3339("2026-11-20T00:00:00Z")

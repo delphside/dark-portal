@@ -48,7 +48,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use crate::collect::backoff::Backoff;
 use crate::collect::blizzard::{Blizzard, ItemAnswer};
 use crate::collect::failure::{Failure, io_failure};
-use crate::collect::lock::Holding;
+use crate::collect::lock::{Holding, Proof};
 use crate::collect::session::{Session, Stage, Staged};
 use crate::collect::snapshot::rename_into_place;
 use crate::collect::{Clock, Endpoints, random_suffix, temporary_name};
@@ -80,6 +80,15 @@ pub fn run_holding(
     endpoints: Endpoints,
     holding: Holding<'_>,
 ) -> Report {
+    // Guard 1 at once, so that a step the deploy holds off does no work. The
+    // fetch holds no lock until its file is renamed, so this read is without
+    // one, and only a hint: the check that guards is the one under the lock,
+    // where the file is renamed ([`place`]).
+    if matches!(holding, Holding::Take)
+        && let Err(refusal) = crate::guard::check(&config.run)
+    {
+        return stopped(refusal.into_failure());
+    }
     let ids = match store::ids_to_fetch(&config.data_dir) {
         Ok(ids) => ids,
         Err(failure) => return stopped(failure),
@@ -366,7 +375,12 @@ fn place(
     holding: Holding<'_>,
 ) -> Result<(), Failure> {
     responses.write(temporary)?;
-    let _lock = holding.proof(&config.lock_file, LOCK_WAIT, clock)?;
+    let proof = holding.proof(&config.lock_file, LOCK_WAIT, clock)?;
+    // A lock lent by `dp hourly` was checked by its holder; one taken here is
+    // checked now, since the state may have changed during the fetch.
+    if matches!(proof, Proof::Taken(_)) {
+        crate::guard::check(&config.run).map_err(crate::guard::Refusal::into_failure)?;
+    }
     if file.exists() {
         return Err(Failure::unexpected(
             "ITEM_FILE_EXISTS",

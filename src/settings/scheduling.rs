@@ -6,6 +6,10 @@ use std::time::Duration;
 /// "lock wait": how long a job waits for the VM-wide lock, 10 minutes.
 pub const LOCK_WAIT: Duration = Duration::from_secs(10 * 60);
 
+/// "changing wait": how long `dp collect` waits, checking each minute, while a
+/// deploy changes the host (5.3.7 *How a job learns its image*), 20 minutes.
+pub const CHANGING_WAIT: Duration = Duration::from_secs(20 * 60);
+
 /// "daily retry interval": 15 minutes.
 pub const DAILY_RETRY_INTERVAL: Duration = Duration::from_secs(15 * 60);
 

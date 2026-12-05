@@ -119,7 +119,16 @@ impl Drop for World {
 }
 
 impl World {
+    /// A world whose lake is migrated, as a deploy's `migrate` leaves it: only
+    /// `dp migrate` migrates (5.3.7), so a job finds the lake at its level.
     pub fn new(name: &str) -> World {
+        let world = World::unmigrated(name);
+        world.open_unmigrated().migrate(chrono::Utc::now()).unwrap();
+        world
+    }
+
+    /// A world whose lake has not been made.
+    pub fn unmigrated(name: &str) -> World {
         let dir = std::env::temp_dir().join(format!("dp-transform-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -133,6 +142,8 @@ impl World {
             lock_file: dir.join("dp.lock"),
             adhoc_memory_limit: "1GB".to_owned(),
             adhoc_threads: 1,
+            run: crate::guard::fixture::finished(&dir),
+            restarted: false,
         };
         World {
             dir,

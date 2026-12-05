@@ -16,13 +16,12 @@ use chrono::{DateTime, Utc};
 
 use crate::bound::{self, HourTimes};
 use crate::collect::failure::{Failure, io_failure};
-use crate::collect::lock::{self, Lock};
+use crate::collect::lock::Lock;
 use crate::collect::snapshot::{quoted, rename_into_place, sync_file, timestamp};
 use crate::collect::{Clock, random_suffix, temporary_name};
 use crate::config::Config;
 use crate::error::{ErrorType, Report, worst_type};
 use crate::lake::{Backend, Lake, PROFILES_SQL, lake_failure, settings_sql};
-use crate::settings::scheduling::LOCK_WAIT;
 use crate::settings::storage::HOURLY_KEEP;
 use crate::transform::bronze::{hour_name, hour_of};
 use crate::transform::{MARKET, fatal, is_fundamental};
@@ -58,7 +57,7 @@ pub fn run(config: &Config, clock: &dyn Clock) -> Report {
 
 /// As [`run`], on the given backend: a test's way to use a plain DuckDB file.
 pub(crate) fn run_with(config: &Config, clock: &dyn Clock, backend: &Backend) -> Report {
-    match lock::acquire(&config.lock_file, LOCK_WAIT, clock) {
+    match crate::guard::take(config, clock) {
         Ok(held) => {
             let times = HourTimes::default();
             let report = run_locked(config, clock, backend, &held, &times);
@@ -94,9 +93,7 @@ pub(crate) fn run_locked_with(
         return fatal(failure);
     }
     let started = clock.now();
-    let lake = match Lake::open(backend, &crate::lake::scratch_dir(&config.data_dir))
-        .and_then(|lake| lake.migrate(clock.now()).map(|_| lake))
-    {
+    let lake = match Lake::open_at_level(backend, &crate::lake::scratch_dir(&config.data_dir)) {
         Ok(lake) => lake,
         Err(failure) => return fatal(failure),
     };
@@ -179,7 +176,7 @@ pub(crate) fn past(keep: Option<Duration>, hour: Hour, now: DateTime<Utc>) -> bo
 pub(crate) type Writer<'a> = &'a dyn Fn(&Lake, &Path, &str) -> Result<(), Failure>;
 
 /// Writes what the export lacks or has stale, each hour file with `write`.
-/// The lake is open and migrated and `_held` is the caller's proof that it
+/// The lake is open, at its image's migration level, and `_held` is the caller's proof that it
 /// holds the lock.
 pub(crate) fn export_with(
     lake: &Lake,

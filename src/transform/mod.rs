@@ -2,7 +2,8 @@
 //! order, into silver (5.1.1 *The hourly run*, `docs/5.1.1-architecture.md`;
 //! the rules are 5.2.2, `docs/5.2.2-listing-lifecycle-and-events.md`).
 //!
-//! **The lake.** [`crate::lake`] opens it and applies its migrations; this is
+//! **The lake.** [`crate::lake`] opens it, at the migration level of the image
+//! (guard 2: only `dp migrate` migrates, 5.3.7); this is
 //! the one job that writes silver.
 //!
 //! **An hour is one transaction.** Its events, histories, records and
@@ -51,15 +52,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::bound::{self, HourTimes};
+use crate::collect::Clock;
 use crate::collect::failure::Failure;
 use crate::collect::lock::Lock;
 use crate::collect::snapshot::last_modified_of;
-use crate::collect::{Clock, lock};
 use crate::config::Config;
 use crate::error::{ErrorType, Report, Severity, warned};
 use crate::lake::{Backend, Lake, lake_failure};
 use crate::settings::collection::{REFRESH_INTERVAL_LEAST, REFRESH_INTERVAL_MOST};
-use crate::settings::scheduling::LOCK_WAIT;
 use crate::types::Hour;
 use chrono::{DateTime, Utc};
 
@@ -91,7 +91,7 @@ pub(crate) fn run_hooked(
     backend: &Backend,
     hook: hour::Hook,
 ) -> Report {
-    let held = match lock::acquire(&config.lock_file, LOCK_WAIT, clock) {
+    let held = match crate::guard::take(config, clock) {
         Ok(lock) => lock,
         Err(failure) => return fatal(failure),
     };
@@ -101,7 +101,7 @@ pub(crate) fn run_hooked(
 }
 
 /// As [`run_with`], for a caller that holds the VM-wide lock already (`dp
-/// hourly`): it opens the lake, applies the migrations and processes the hours
+/// hourly`): it opens the lake, at its image's migration level, and processes the hours
 /// without taking the lock again. The time of the whole run, shared across the
 /// hours it processed, is added to `times`; the caller judges the hourly
 /// processing bound on it.
@@ -131,9 +131,8 @@ fn open_and_process(
     times: &HourTimes,
 ) -> Result<Report, Box<Report>> {
     let started = clock.now();
-    let lake =
-        Lake::open(backend, &crate::lake::scratch_dir(&config.data_dir)).map_err(into_fatal)?;
-    lake.migrate(clock.now()).map_err(into_fatal)?;
+    let lake = Lake::open_at_level(backend, &crate::lake::scratch_dir(&config.data_dir))
+        .map_err(into_fatal)?;
     let outcome = process_hours(&lake, &config.data_dir, clock, hook, held);
     // The whole run counts against the bound: opening the lake, the
     // vocabulary and the reference table are shared out across the hours.
