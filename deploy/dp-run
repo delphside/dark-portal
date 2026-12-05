@@ -163,7 +163,7 @@ fi
 # an old `.env` cannot turn the state check on or off.
 env_copy=$(mktemp)
 trap 'rm -f "$env_copy"' EXIT
-grep -Ev '^(DP_IMAGE|DP_RUN_DIR|DP_STATE_FILE|DP_RUN_IMAGE)=' "$DP_ENV_FILE" > "$env_copy" || true
+grep -Ev '^(DP_IMAGE|DP_RUN_DIR|DP_STATE_FILE|DP_RUN_IMAGE|DP_RESTARTED)=' "$DP_ENV_FILE" > "$env_copy" || true
 
 name="dp-${subcommand}-${env_name}"
 docker_args=(
