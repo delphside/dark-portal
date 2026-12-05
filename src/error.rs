@@ -22,6 +22,9 @@ pub enum Severity {
     Ok,
     /// Nothing failed, but it is for a person to look at.
     Warning,
+    /// A question answered *no* (1.10 *What a script's exit status means*): not
+    /// an error, and the exit is `1`.
+    No,
     /// Something failed, the run carried on, and the rest of the work is done.
     Error,
     /// The run stopped and the work is not done.
@@ -34,6 +37,7 @@ impl Severity {
         match self {
             Severity::Ok => "ok",
             Severity::Warning => "warning",
+            Severity::No => "no",
             Severity::Error => "error",
             Severity::Fatal => "fatal",
         }
@@ -153,6 +157,13 @@ impl Report {
         Report::new(Severity::Fatal, Some(error_type), reason, message)
     }
 
+    /// The answer *no* to a question the run was asked, such as whether the lake
+    /// is at the image's level: a result and not an error, so it is logged as
+    /// information and carries no type. It exits `1`.
+    pub fn no(reason: &str, message: &str) -> Report {
+        Report::new(Severity::No, None, reason, message)
+    }
+
     /// A failure the run carried on past: after the pivot, every error is
     /// this.
     pub fn error(error_type: ErrorType, reason: &str, message: &str) -> Report {
@@ -214,7 +225,7 @@ impl Report {
             .join(" ");
         let metadata = metadata.as_str();
         match self.outcome {
-            Severity::Ok => {
+            Severity::Ok | Severity::No => {
                 tracing::info!(
                     outcome,
                     "error.type" = error_type,
@@ -362,6 +373,7 @@ impl From<ExitStatus> for ExitCode {
 pub fn exit_status(report: &Report) -> ExitStatus {
     match report.outcome {
         Severity::Ok | Severity::Warning => ExitStatus::Completed,
+        Severity::No => ExitStatus::Business,
         Severity::Error => ExitStatus::CompletedWithErrors,
         Severity::Fatal => match report.error_type {
             Some(ErrorType::Business) => ExitStatus::Business,

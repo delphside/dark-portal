@@ -308,7 +308,7 @@ fn a_copy_that_cannot_be_made_is_a_warning_and_the_exit_stays_0() {
 
 // `--check`.
 #[test]
-fn check_exits_0_at_the_image_level_and_2_behind_or_ahead() {
+fn check_exits_0_at_the_image_level_and_1_behind_or_ahead() {
     let w = World::new("check");
     // No catalog: behind, and none is made.
     let ducklake = Backend::DuckLake {
@@ -336,6 +336,43 @@ fn check_exits_0_at_the_image_level_and_2_behind_or_ahead() {
     let report = w.run(&World::check_args());
     assert_eq!(report.metadata["lake_level"], "ahead");
     assert_eq!(exit_status(&report).code(), 1);
+    // 1.10: none of the no answers is an error, so none is logged as one.
+    assert_eq!(report.outcome, Severity::No, "{report:#?}");
+    assert_eq!(report.error_type, None);
+}
+
+// `applied` of the record is `applied_record`'s: a catalog the extension
+// changed on attach, with no migration applied, is not `[]`.
+#[test]
+fn the_record_says_catalog_format_where_the_catalog_changed_and_nothing_was_applied() {
+    let w = World::new("catalog-format");
+    w.migrated_to(MIGRATIONS.len());
+    let sum = w.sum();
+    let catalog = w.catalog();
+    let report = migrate(
+        &w.dir,
+        &w.backend,
+        &sum,
+        &w.record(),
+        &w.clock,
+        // As the extension's upgrade does: other bytes, no migration.
+        &|| {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&catalog)
+                .unwrap();
+            std::io::Write::write_all(&mut file, b"x").unwrap();
+        },
+    )
+    .unwrap();
+    assert_eq!(report.outcome, Severity::Ok, "{report:#?}");
+    let record = w.record_now();
+    assert_eq!(
+        record.applied,
+        Some(vec![serde_json::json!("catalog-format")])
+    );
+    assert_eq!(record.checksum, Some(w.sum().to_string()));
+    assert_ne!(record.checksum, Some(sum.to_string()));
 }
 
 #[test]
