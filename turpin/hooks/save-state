@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Step 7 of a deploy: copies the environment's catalog aside, keyed to the
+# deploy, so a failed deploy or a rollback can put it back (docs/5.3.7 *What
+# each hook does*, design §8).
+#
+# In the deploy's folder it leaves `catalog.sqlite`, `catalog.sha256` (the line
+# `sha256sum` writes for `catalog.sqlite`, or `no catalog` for a lake with
+# none) and, last, `catalog.complete`. It takes the VM-wide lock, waiting the
+# lock wait, so no job commits while it copies, and removes the copies of every
+# deploy but this one and `TURPIN_CURRENT`.
+#
+# Exits:
+#   0   the copy is complete
+#   1   the lock wait ran out, a rollback journal or a write-ahead log is beside
+#       the catalog (a write that did not finish, as the ad hoc copy refuses),
+#       or the copy failed
+#   2   a setting or a variable the hook needs is missing
+
+set -euo pipefail
+# shellcheck source=common.sh
+. "$(dirname "$0")/common.sh"
+
+the_deploy
+load_env
+need DP_DATA_DIR TURPIN_STATE
+deploy_dir=$TURPIN_DEPLOY_DIR
+
+# Every earlier snapshot of this deploy goes first, so a rerun starts clean.
+rm -f "$deploy_dir/catalog.sqlite" "$deploy_dir/catalog.sqlite.partial" \
+    "$deploy_dir/catalog.sha256" "$deploy_dir/catalog.complete"
+
+take_lock || die 1 "the VM-wide lock was not free within ${DP_LOCK_WAIT}s"
+
+# What the container does: refuses a catalog with a journal or a log beside it,
+# copies the catalog whole (to a name of its own, then a rename) and makes it
+# the deploy user's, and says the checksum of what it copied from, or that there
+# is no catalog.
+# shellcheck disable=SC2016 # the script is the container's, not this shell's
+copy_script='set -eu
+catalog=$1/lake/catalog.sqlite
+for beside in "$catalog-journal" "$catalog-wal"; do
+    if [ -e "$beside" ]; then
+        echo "a rollback journal or a write-ahead log is beside the catalog: $beside" >&2
+        exit 3
+    fi
+done
+if [ ! -e "$catalog" ]; then
+    echo "no catalog"
+    exit 0
+fi
+sum=$(sha256sum "$catalog")
+cp "$catalog" "$2/catalog.sqlite.partial"
+chown "$3:$4" "$2/catalog.sqlite.partial"
+chmod 0600 "$2/catalog.sqlite.partial"
+sync "$2/catalog.sqlite.partial"
+mv -f "$2/catalog.sqlite.partial" "$2/catalog.sqlite"
+echo "${sum%% *}"'
+
+status=0
+source_sum=$(in_image "$DP_DATA_DIR:ro" "$deploy_dir" -- "$copy_script" \
+    "$DP_DATA_DIR" "$deploy_dir" "$(id -u)" "$(id -g)") || status=$?
+if ((status == 3)); then
+    die 1 "the catalog is not whole: a journal or a log is beside it"
+elif ((status != 0)); then
+    rm -f "$deploy_dir/catalog.sqlite.partial" "$deploy_dir/catalog.sqlite"
+    die 1 "the catalog could not be copied (status $status)"
+fi
+
+if [[ "$source_sum" == "no catalog" ]]; then
+    printf '%s\n' "no catalog" > "$deploy_dir/catalog.sha256"
+else
+    line=$(cd "$deploy_dir" && sha256sum catalog.sqlite)
+    if [[ "${line%% *}" != "$source_sum" ]]; then
+        rm -f "$deploy_dir/catalog.sqlite"
+        die 1 "the copy's checksum is not the catalog's: the copy is not whole"
+    fi
+    printf '%s\n' "$line" > "$deploy_dir/catalog.sha256"
+fi
+: > "$deploy_dir/catalog.complete"
+
+# A rollback needs only the current deploy's copy and a restore only this one's.
+for folder in "$TURPIN_STATE/deploys/"*/; do
+    [[ -d "$folder" ]] || continue
+    number=$(basename "$folder")
+    if [[ "$number" != "$TURPIN_DEPLOY" && "$number" != "${TURPIN_CURRENT:-}" ]]; then
+        rm -f "$folder/catalog.sqlite" "$folder/catalog.sqlite.partial" \
+            "$folder/catalog.sha256" "$folder/catalog.complete"
+    fi
+done

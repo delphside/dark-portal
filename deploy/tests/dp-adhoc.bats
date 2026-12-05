@@ -1,7 +1,9 @@
 #!/usr/bin/env bats
 # `deploy/dp-adhoc` with a docker that is a script: the limits it passes, the
 # read-only mounts, the single copy of the catalog it opens, and the clear
-# failures (docs/5.3.2 *An ad hoc session*). What only a real lake shows (DuckLake
+# failures (docs/5.3.2 *An ad hoc session*), and the image it takes from the run
+# folder's `current.env` (docs/5.3.7 *How a job learns its image*). What only a
+# real lake shows (DuckLake
 # attached READ_ONLY against the copy, a runaway query stopped while the hourly
 # job carries on) is E5's.
 
@@ -36,7 +38,12 @@ CHOWN
     chmod +x "$dir/bin/chown"
     export FAKE_CHOWN="$dir/chown" FAKE_LOG="$dir/log" FAKE_SPILL="$dir/spill"
     export PATH="$dir/bin:$PATH"
-    export DP_IMAGE=dp:test DP_ENV_FILE="$dir/test.env" DP_RUN_USER=1000:1000
+    # The run folder Turpin keeps for the environment `test`.
+    export TURPIN_RUN_DIR="$dir/turpin-run"
+    mkdir -p "$TURPIN_RUN_DIR/dark-portal/test"
+    echo "TURPIN_IMAGE_DP=registry/dark-portal@sha256:current" > "$TURPIN_RUN_DIR/dark-portal/test/current.env"
+    echo "changing: deploy 7" > "$TURPIN_RUN_DIR/dark-portal/test/state"
+    export DP_ENV_FILE="$dir/test.env" DP_RUN_USER=1000:1000
     export DP_ADHOC_CONTAINER_MEMORY=3g DP_CONTAINER_MEMORY=2g DP_DATA_DIR="$dir/data"
     export DP_ADHOC_MEMORY_LIMIT=4GB DP_ADHOC_THREADS=2
 }
@@ -179,7 +186,7 @@ adhoc() {
 }
 
 @test "a setting missing or malformed exits 2" {
-    for variable in DP_IMAGE DP_ENV_FILE DP_RUN_USER DP_ADHOC_CONTAINER_MEMORY DP_DATA_DIR \
+    for variable in DP_ENV_FILE DP_RUN_USER DP_ADHOC_CONTAINER_MEMORY DP_DATA_DIR \
         DP_ADHOC_MEMORY_LIMIT DP_ADHOC_THREADS; do
         run env -u "$variable" "$BATS_TEST_DIRNAME/../dp-adhoc" < /dev/null
         [ "$status" -eq 2 ]
@@ -217,4 +224,48 @@ adhoc() {
 
 @test "the launcher takes no lock" {
     ! grep -n "flock\|DP_LOCK_FILE\|dp.lock" "$BATS_TEST_DIRNAME/../dp-adhoc" | grep -v '^[0-9]*:#'
+}
+
+@test "the session runs the image current.env names, whatever TURPIN_IMAGE_DP or DP_IMAGE say" {
+    TURPIN_IMAGE_DP=registry/dark-portal@sha256:hook DP_IMAGE=dp:old adhoc
+    [ "$status" -eq 0 ]
+    grep -qx -- 'registry/dark-portal@sha256:current' "$FAKE_LOG"
+    ! grep -q -- 'sha256:hook\|dp:old' "$FAKE_LOG"
+}
+
+@test "a DP_IMAGE in the environment or the .env is ignored with a warning, and none is no warning" {
+    DP_IMAGE=dp:old adhoc
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"DP_IMAGE is ignored"* ]]
+    echo "DP_IMAGE=dp:old" > "$DP_ENV_FILE"
+    adhoc
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"DP_IMAGE is ignored"* ]]
+    echo "DP_DATA_DIR=x" > "$DP_ENV_FILE"
+    adhoc
+    [[ "$output" != *"DP_IMAGE"* ]]
+}
+
+@test "it reads no state: a changing host does not stop a session, and no run folder is mounted" {
+    for state in "changing: deploy 7" "none" "failed: the restore did not complete"; do
+        echo "$state" > "$TURPIN_RUN_DIR/dark-portal/test/state"
+        adhoc
+        [ "$status" -eq 0 ] || { echo "$state: $status"; return 1; }
+    done
+    rm "$TURPIN_RUN_DIR/dark-portal/test/state"
+    adhoc
+    [ "$status" -eq 0 ]
+    ! grep -q "turpin-run" "$FAKE_LOG"
+}
+
+@test "no current.env, or one with no image line, exits 2 with no image yet and no container" {
+    rm "$TURPIN_RUN_DIR/dark-portal/test/current.env"
+    adhoc
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"no image yet"* ]]
+    echo "OTHER=1" > "$TURPIN_RUN_DIR/dark-portal/test/current.env"
+    adhoc
+    [ "$status" -eq 2 ]
+    [ ! -f "$FAKE_LOG" ]
+    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
 }

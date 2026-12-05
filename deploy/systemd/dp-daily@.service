@@ -8,7 +8,7 @@ After=network-online.target docker.service
 Type=exec
 EnvironmentFile=/etc/dp/%i.env
 Environment=DP_ENV_FILE=/etc/dp/%i.env
-ExecStart=/usr/local/libexec/dp/dp-run daily
+ExecStart=/usr/local/libexec/dp/%i/dp-run daily
 # No restart: `dp daily` retries itself on a `75` (5.1.1 *Restarts and
 # recovery*), and ends with the last attempt's status. Any other status waits
 # for the next timer start.

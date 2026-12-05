@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# After every deploy, on the controller: whether the first hourly run after it
+# passed (docs/5.3.7 *What each hook does*). A check: a non-zero exit is a
+# warning on a deploy that still exits 0.
+#
+# It passes at once for every role but production. For production it reads, over
+# ssh, the deploy's `deployed` time (just before the pivot) from
+# `turpin-host status`, and then the start and exit of `dp-hourly@production`'s
+# unit, waiting the post-deploy wait for the first run that started after
+# `deployed` and did not exit 75: a run started before the pivot saw the host
+# changing. The unit shows only its latest run, which the polls read in turn.
+#
+# Exits:
+#   0   the role needs no check, or that run exited 0
+#   1   that run did not exit 0, or none came within the wait
+#   2   the host's alias, its status or its unit could not be read
+
+set -euo pipefail
+# shellcheck source=common.sh
+. "$(dirname "$0")/common.sh"
+
+if [[ "${TURPIN_ROLE:-}" != production ]]; then
+    exit 0
+fi
+need TURPIN_ENV TURPIN_APP
+
+# The host's alias is [hosts.ENV].ssh of the profile, which the hook runs beside.
+# shellcheck disable=SC2016 # the program is Python's, not this shell's
+host=$(python3 -I -c 'import sys, tomllib
+with open("app-profile.toml", "rb") as profile:
+    print(tomllib.load(profile)["hosts"][sys.argv[1]]["ssh"])' "$TURPIN_ENV") \
+    || die 2 "the profile names no ssh alias for [hosts.$TURPIN_ENV]"
+
+status_json=$(ssh -o BatchMode=yes "$host" turpin-host status "$TURPIN_APP" "$TURPIN_ENV" --json) \
+    || die 2 "the host's status could not be read"
+deployed=$(jq -r '.metadata.current.deployed // empty' <<< "$status_json") \
+    || die 2 "the host's status is not JSON"
+if [[ -z "$deployed" ]]; then
+    die 2 "the host's status has no deploy time for $TURPIN_ENV"
+fi
+deployed_at=$(date -u -d "$deployed" +%s) || die 2 "the deploy time is not a time: $deployed"
+
+unit="dp-hourly@$TURPIN_ENV.service"
+waited_from=$(date +%s)
+while :; do
+    shown=""
+    shown=$(ssh -o BatchMode=yes "$host" systemctl show --timestamp=utc "$unit" \
+        --property=ActiveState --property=ExecMainStartTimestamp --property=ExecMainStatus) || true
+    active="" started="" exit_status=""
+    while IFS='=' read -r key value; do
+        case "$key" in
+            ActiveState) active=$value ;;
+            ExecMainStartTimestamp) started=$value ;;
+            ExecMainStatus) exit_status=$value ;;
+        esac
+    done <<< "$shown"
+
+    # A run under way, or none yet, is waited for.
+    if [[ -n "$started" && "$active" != active && "$active" != activating && "$active" != deactivating ]]; then
+        started_at=$(date -u -d "$started" +%s) || die 2 "the unit's start time is not a time: $started"
+        if ((started_at > deployed_at)) && [[ "$exit_status" != 75 ]]; then
+            if [[ "$exit_status" == 0 ]]; then
+                exit 0
+            fi
+            die 1 "the first hourly run after the deploy ($started) exited $exit_status"
+        fi
+    fi
+
+    if (($(date +%s) - waited_from >= DP_POST_DEPLOY_WAIT)); then
+        die 1 "no hourly run started after the deploy ($deployed) and ended but with 75 within ${DP_POST_DEPLOY_WAIT}s"
+    fi
+    sleep "$DP_POST_DEPLOY_POLL"
+done
