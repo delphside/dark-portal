@@ -459,6 +459,44 @@ mod tests {
         );
     }
 
+    // `dp migrate --check` writes nothing (5.3.7): its attach is read-only.
+    #[test]
+    fn the_read_only_attach_says_so_and_the_writing_attach_does_not() {
+        let ducklake = Backend::DuckLake {
+            data_dir: PathBuf::from("/srv/dp/test"),
+        };
+        let plain = Backend::PlainFile(PathBuf::from("/tmp/x.duckdb"));
+        for backend in [&ducklake, &plain] {
+            assert!(
+                attach_with(backend, true).contains("READ_ONLY"),
+                "{backend:?}"
+            );
+            assert!(
+                !attach_with(backend, false).contains("READ_ONLY"),
+                "{backend:?}"
+            );
+            assert!(
+                !attach_statement(backend).contains("READ_ONLY"),
+                "{backend:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lake_opened_read_only_refuses_a_write() {
+        let root = scratch("read-only-refuses");
+        let file = root.join("lake.duckdb");
+        let backend = Backend::PlainFile(file);
+        Lake::open(&backend, &root)
+            .unwrap()
+            .migrate(chrono::Utc::now())
+            .unwrap();
+        let lake = Lake::open_read_only(&backend).unwrap();
+        let write = lake.execute("CREATE TABLE meta.written (x INTEGER);", "writing");
+        assert!(write.is_err(), "a write on the read-only lake was accepted");
+        assert!(lake.level().is_ok(), "and it still reads");
+    }
+
     #[test]
     fn a_test_attaches_a_plain_file_under_the_same_name() {
         let backend = Backend::PlainFile(PathBuf::from("/tmp/it's.duckdb"));
