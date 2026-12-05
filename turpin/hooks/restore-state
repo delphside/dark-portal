@@ -63,7 +63,7 @@ rm -f "$catalog.restoring"
 # gone.
 sidecars() {
     rm -f "$catalog-journal" "$catalog-wal" "$catalog-shm"
-    sync "$1/lake"
+    [ ! -d "$1/lake" ] || sync "$1/lake"
 }
 if [ "$5" = remove ]; then
     rm -f "$catalog"

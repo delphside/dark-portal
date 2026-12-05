@@ -342,6 +342,8 @@ run_args | grep -q 'secret\|access' && return 1
     run_args 1 | grep -qx -- 'registry/dark-portal@sha256:one'
     run_args 2 | grep -qx -- 'registry/dark-portal@sha256:two'
     run_args 2 | grep -qx -- 'DP_RUN_IMAGE=registry/dark-portal@sha256:two'
+    run_args 1 | grep -qx -- 'DP_RESTARTED=1' && return 1
+    run_args 2 | grep -qx -- 'DP_RESTARTED=1'
     [ "$(run_args 2 | tail -n 1)" = collect ]
 }
 
