@@ -23,7 +23,7 @@ use crate::collect::failure::{Failure, io_failure, says_disk_full};
 use crate::error::{ErrorType, Report};
 use crate::settings::transform::{JOB_MEMORY_LIMIT, JOB_THREADS};
 
-pub use migrations::{MIGRATIONS, Migration};
+pub use migrations::{Level, MIGRATIONS, Migration};
 pub(crate) use profiles::HOURS_PER_DAY;
 pub use profiles::{PROFILES_SQL, settings_sql};
 
@@ -80,15 +80,24 @@ impl Drop for Spill {
 /// are loaded but never installed, `memory_limit` and `threads` are the job's
 /// (5.4.1), and `temp_directory` is the connection's own `spill`.
 pub(crate) fn job_limits(spill: &Spill) -> String {
+    format!(
+        "{} SET temp_directory={};",
+        limits_without_spill(),
+        crate::collect::snapshot::quoted(&spill.path().to_string_lossy())
+    )
+}
+
+/// [`job_limits`] with no spill folder: for a connection that only reads the
+/// migration record (`dp migrate --check`), which spills nothing and so makes
+/// no folder.
+fn limits_without_spill() -> String {
     #[cfg(test)]
     let memory_limit = starved::limit().unwrap_or(JOB_MEMORY_LIMIT);
     #[cfg(not(test))]
     let memory_limit = JOB_MEMORY_LIMIT;
     format!(
         "SET autoinstall_known_extensions = false; SET autoload_known_extensions = true; \
-         SET memory_limit='{memory_limit}'; SET threads={JOB_THREADS}; \
-         SET temp_directory={};",
-        crate::collect::snapshot::quoted(&spill.path().to_string_lossy())
+         SET memory_limit='{memory_limit}'; SET threads={JOB_THREADS};"
     )
 }
 
@@ -150,12 +159,24 @@ pub enum Backend {
     PlainFile(PathBuf),
 }
 
+impl Backend {
+    /// The file whose bytes are the lake's catalog: what a deploy checksums and
+    /// copies (5.3.7 *What each hook does*).
+    pub(crate) fn catalog_path(&self) -> PathBuf {
+        match self {
+            Backend::DuckLake { data_dir } => catalog_file(data_dir),
+            Backend::PlainFile(file) => file.clone(),
+        }
+    }
+}
+
 /// An open lake: a DuckDB connection with the catalog attached as `lake` and
 /// made the default, so `silver.event` is `lake.silver.event`.
 pub struct Lake {
     // In this order: the connection is closed before its spill folder goes.
     connection: Connection,
-    _spill: Spill,
+    // None for a lake opened read-only, which makes no folder.
+    _spill: Option<Spill>,
 }
 
 /// A failure of the lake's own: the lake could not be used, which is not the
@@ -234,18 +255,27 @@ fn lake_data_dir(data_dir: &Path) -> PathBuf {
 ///
 /// DuckLake's `sqlite:` prefix names the catalog's kind: without it DuckLake
 /// takes the file for a DuckDB catalog. E5 is where it is first run.
+#[cfg(test)]
 pub(crate) fn attach_statement(backend: &Backend) -> String {
+    attach_with(backend, false)
+}
+
+/// [`attach_statement`], or its read-only form, which `dp migrate --check`
+/// uses so that it writes nothing.
+fn attach_with(backend: &Backend, read_only: bool) -> String {
     match backend {
         Backend::DuckLake { data_dir } => format!(
-            "ATTACH 'ducklake:sqlite:{}' AS {CATALOG} (DATA_PATH '{}/')",
+            "ATTACH 'ducklake:sqlite:{}' AS {CATALOG} (DATA_PATH '{}/'{})",
             catalog_file(data_dir).to_string_lossy().replace('\'', "''"),
             lake_data_dir(data_dir)
                 .to_string_lossy()
                 .replace('\'', "''"),
+            if read_only { ", READ_ONLY" } else { "" },
         ),
         Backend::PlainFile(file) => format!(
-            "ATTACH {} AS {CATALOG}",
-            crate::collect::snapshot::quoted(&file.to_string_lossy())
+            "ATTACH {} AS {CATALOG}{}",
+            crate::collect::snapshot::quoted(&file.to_string_lossy()),
+            if read_only { " (READ_ONLY)" } else { "" },
         ),
     }
 }
@@ -261,8 +291,26 @@ impl Lake {
     /// image installs them at build; autoinstall stays off) or the folder
     /// cannot be used.
     pub fn open(backend: &Backend, scratch: &Path) -> Result<Lake, Failure> {
-        let spill = Spill::create(scratch)?;
-        let limits = job_limits(&spill);
+        Lake::open_with(backend, scratch, false)
+    }
+
+    /// As [`open`](Lake::open), attached read-only and making no folder, the
+    /// spill folder included: what `dp migrate --check` opens, since it writes
+    /// nothing. It only reads the migration record, which spills nothing.
+    pub(crate) fn open_read_only(backend: &Backend) -> Result<Lake, Failure> {
+        Lake::open_with(backend, Path::new(""), true)
+    }
+
+    fn open_with(backend: &Backend, scratch: &Path, read_only: bool) -> Result<Lake, Failure> {
+        let spill = if read_only {
+            None
+        } else {
+            Some(Spill::create(scratch)?)
+        };
+        let limits = match &spill {
+            Some(spill) => job_limits(spill),
+            None => limits_without_spill(),
+        };
         let connection = Connection::open_in_memory()
             .map_err(|e| lake_failure(&e.to_string(), "opening DuckDB"))?;
         let batch = |sql: &str, doing: &str| {
@@ -272,13 +320,15 @@ impl Lake {
         };
         batch(&limits, "setting the job limits")?;
         if let Backend::DuckLake { data_dir } = backend {
-            std::fs::create_dir_all(lake_data_dir(data_dir))
-                .map_err(|e| io_failure(&e, "creating the lake folder"))?;
+            if !read_only {
+                std::fs::create_dir_all(lake_data_dir(data_dir))
+                    .map_err(|e| io_failure(&e, "creating the lake folder"))?;
+            }
             connection
                 .execute_batch("LOAD ducklake; LOAD sqlite;")
                 .map_err(|e| unavailable(&e.to_string(), "loading the DuckLake extensions"))?;
         }
-        let attach = attach_statement(backend);
+        let attach = attach_with(backend, read_only);
         connection
             .execute_batch(&attach)
             .map_err(|e| unavailable(&e.to_string(), "attaching the lake"))?;
@@ -407,6 +457,46 @@ mod tests {
             "ATTACH 'ducklake:sqlite:/srv/dp/production/lake/catalog.sqlite' AS lake \
              (DATA_PATH '/srv/dp/production/lake/data/')"
         );
+    }
+
+    // `dp migrate --check` writes nothing (5.3.7): its attach is read-only.
+    #[test]
+    fn the_read_only_attach_says_so_and_the_writing_attach_does_not() {
+        let ducklake = Backend::DuckLake {
+            data_dir: PathBuf::from("/srv/dp/test"),
+        };
+        let plain = Backend::PlainFile(PathBuf::from("/tmp/x.duckdb"));
+        for backend in [&ducklake, &plain] {
+            assert!(
+                attach_with(backend, true).contains("READ_ONLY"),
+                "{backend:?}"
+            );
+            assert!(
+                !attach_with(backend, false).contains("READ_ONLY"),
+                "{backend:?}"
+            );
+            assert!(
+                !attach_statement(backend).contains("READ_ONLY"),
+                "{backend:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lake_opened_read_only_refuses_a_write() {
+        let root = scratch("read-only-refuses");
+        let file = root.join("lake.duckdb");
+        let backend = Backend::PlainFile(file);
+        Lake::open(&backend, &root)
+            .unwrap()
+            .migrate(chrono::Utc::now())
+            .unwrap();
+        let lake = Lake::open_for_check(&backend)
+            .unwrap()
+            .expect("a catalog to read");
+        let write = lake.execute("CREATE TABLE meta.written (x INTEGER);", "writing");
+        assert!(write.is_err(), "a write on the read-only lake was accepted");
+        assert!(lake.level().is_ok(), "and it still reads");
     }
 
     #[test]

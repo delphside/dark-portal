@@ -34,15 +34,23 @@
 # The path of the copy repeats `src/adhoc.rs`'s `copy_path` and `lake/mod.rs`'s
 # `catalog_file`, which a shell script cannot share.
 #
-# It reads DP_IMAGE, DP_ENV_FILE (for the environment's name), DP_RUN_USER,
+# The image is the one `current.env` names, in the run folder Turpin keeps for
+# the environment (`/var/lib/turpin-run/dark-portal/<env>/`), which any user
+# reads; it is always that one, whatever TURPIN_IMAGE_DP says, and no state is
+# read, since a session only reads (docs/5.3.7 *How a job learns its image*). A
+# `DP_IMAGE` is ignored, with a warning.
+#
+# It reads DP_ENV_FILE (for the environment's name), DP_RUN_USER,
 # DP_ADHOC_CONTAINER_MEMORY, DP_DATA_DIR, DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS
-# (docs/5.4.1). It needs `docker`.
+# (docs/5.4.1), and TURPIN_RUN_DIR, Turpin's own, which moves the folder of run
+# folders, for tests. It needs `docker`.
 #
 # Exits (programme docs/1.10 *What a script's exit status means*), where the
 # session's own 0, 1 (DuckDB's) and 130 (an interrupt's) pass through:
 #   0   the session ended
-#   2   stopped on a fundamental error: a setting needed is missing, there is
-#       no copy of the catalog yet, the spill root `state/duckdb-tmp` is
+#   2   stopped on a fundamental error: a setting needed is missing, no image
+#       yet (no deploy has written `current.env`), there is no copy of the
+#       catalog yet, the spill root `state/duckdb-tmp` is
 #       missing, the spill folder cannot be made over to DP_RUN_USER (a failed
 #       chown), docker unable to run the container (its 125 to 127)
 #   64  usage error
@@ -85,7 +93,7 @@ need() {
         die 2 "$1 is not set"
     fi
 }
-for variable in DP_IMAGE DP_ENV_FILE DP_RUN_USER DP_ADHOC_CONTAINER_MEMORY \
+for variable in DP_ENV_FILE DP_RUN_USER DP_ADHOC_CONTAINER_MEMORY \
     DP_DATA_DIR DP_ADHOC_MEMORY_LIMIT DP_ADHOC_THREADS; do
     need "$variable"
 done
@@ -102,12 +110,25 @@ if [[ ! "$env_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
     die 2 "DP_ENV_FILE is not <environment>.env: $DP_ENV_FILE"
 fi
 
+# The image is the deploy's, never the `.env`'s (docs/5.3.7).
+if [[ -n "${DP_IMAGE:-}" ]] || grep -qs '^DP_IMAGE=' "$DP_ENV_FILE"; then
+    echo "dp-adhoc: warning: DP_IMAGE is ignored: the image is the one the last deploy wrote to current.env; delete DP_IMAGE from $DP_ENV_FILE" >&2
+fi
+# The run folder's path repeats turpin/hooks/settings.sh's TURPIN_RUN_DIR default:
+# this script runs on the host from /usr/local/libexec, where the hooks' files
+# are not, so it cannot source it.
+run_folder="${TURPIN_RUN_DIR:-/var/lib/turpin-run}/dark-portal/$env_name"
+image=$(sed -n 's/^TURPIN_IMAGE_DP=\(.*\)$/\1/p' "$run_folder/current.env" 2> /dev/null | head -n 1 || true)
+if [[ -z "$image" ]]; then
+    die 2 "no image yet: no deploy has written $run_folder/current.env"
+fi
+
 lake_data="$DP_DATA_DIR/lake/data"
 copy_dir="$DP_DATA_DIR/lake/adhoc"
 copy="$copy_dir/catalog.sqlite"
 bronze="$DP_DATA_DIR/bronze"
 if [[ ! -f "$copy" ]]; then
-    die 2 "there is no copy of the lake's catalog yet: $copy does not exist; dp hourly makes it after its first commit"
+    die 2 "there is no copy of the lake's catalog yet: $copy does not exist; a deploy's dp migrate makes it, and dp hourly or dp daily makes it again"
 fi
 if [[ ! -d "$lake_data" ]]; then
     die 2 "the lake's data folder is not there: $lake_data does not exist"
@@ -171,7 +192,7 @@ duckdb_args=(
 )
 
 status=0
-docker run "${docker_args[@]}" "$DP_IMAGE" "${duckdb_args[@]}" || status=$?
+docker run "${docker_args[@]}" "$image" "${duckdb_args[@]}" || status=$?
 
 case "$status" in
     0 | 1 | 130) exit "$status" ;;

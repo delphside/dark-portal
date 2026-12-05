@@ -6,7 +6,15 @@
 //! lock, so no other writer has the catalog open and the copy needs no more
 //! than a file copy: SQLite's rollback journal is gone once a commit is, and
 //! a catalog with a journal or a write-ahead log beside it is one a write did
-//! not finish in, which is not copied. The copy is written to a temporary file of the run's own, synced
+//! not finish in, which is not copied.
+//!
+//! A job's lock is the [`Lock`] that [`refresh`] is given as proof. `dp migrate`
+//! is the one writer that takes no lock itself (5.3.7: the deploy's `migrate`
+//! hook holds the VM-wide lock around it), so it has no [`Lock`] to give and
+//! calls [`refresh_under_hook`], which asks for none: that its caller holds the
+//! lock is the hook's promise, and nothing here can check it.
+//!
+//! The copy is written to a temporary file of the run's own, synced
 //! and renamed into place, so a reader opening it sees the whole of the old or
 //! of the new file, and a session that has it open keeps reading the old file
 //! through its open handle when the rename lands.
@@ -104,6 +112,13 @@ fn copy(data_dir: &Path) -> Result<(), Failure> {
 /// Refreshes the copy, after a commit and under the lock `_held` proves. `Some`
 /// is the warning for a copy that failed.
 pub(crate) fn refresh(data_dir: &Path, _held: &Lock) -> Option<Report> {
+    refresh_under_hook(data_dir)
+}
+
+/// [`refresh`] for `dp migrate`, which holds no [`Lock`]: the deploy's `migrate`
+/// hook holds the VM-wide lock for the whole command. A caller other than `dp
+/// migrate` takes the lock and calls [`refresh`].
+pub(crate) fn refresh_under_hook(data_dir: &Path) -> Option<Report> {
     copy(data_dir)
         .err()
         .map(|failure| failed(&describe(&failure)))

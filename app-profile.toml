@@ -2,7 +2,8 @@
 # programme's tooling asks for (programme/scripts/board/profile.py). What the
 # programme's processes need to know about the application is its programme
 # profile, 3.2.6 in the programme repository; this file says how to reach it.
-# Grows with the code: versions, what ships and the hooks arrive with #7 and #11.
+# Grows with the code: the keys below the first block are Turpin's (docs/5.3.7
+# *The profile*); versions arrive with #7 and #11.
 
 # The application's folder in the programme repository's `applications/`.
 application = "dark-portal"
@@ -10,6 +11,32 @@ application = "dark-portal"
 [environments.production]
 # Private: reached through SSH to its host, so no fixed URL.
 env = ["PROD_URL"]
+# Turpin's keys: the host is [hosts.production].ssh below. Production pulls
+# with its VM's own identity.
+role = "production"
+login = "oci-instance-principal"
+
+# E4 to E6 share the non-production VM, so each names its alias. `host_files`
+# is Turpin's default only for rehearsal and production; E4 and E5 set it, and
+# every `dest` below names `{env}`, so the environments do not collide.
+[environments.e4]
+role = "test"
+host_files = true
+login = "oci-instance-principal"
+ssh = "dark-portal-nonprod"
+
+[environments.e5]
+role = "test"
+host_files = true
+login = "oci-instance-principal"
+ssh = "dark-portal-nonprod"
+
+[environments.e6]
+# The deploy window applies to the rehearsal role.
+role = "rehearsal"
+host_files = true
+login = "oci-instance-principal"
+ssh = "dark-portal-nonprod"
 
 [hosts.production]
 # Read by programme/scripts/board/board-hosts.py over ssh, read-only. The hosts
@@ -23,3 +50,126 @@ env = ["NONPROD_SSH_HOST"]
 # Its kernel and Docker should match production's, except while an upgrade is
 # being proven here first.
 compare_with = "production"
+
+[release]
+tag_prefix = "v"
+# The two jobs of the `Rust` workflow: cargo fmt, clippy and test on each
+# architecture, and every bats suite.
+required_checks = ["ubuntu-24.04", "ubuntu-24.04-arm"]
+required_hooks = ["pre-deploy", "save-state", "migrate", "smoke", "restore-state"]
+# The milestone is the one gate the owner may set aside, with a reason.
+overridable = ["milestone"]
+
+[ships]
+# The image carries Turpin's payload (the hooks, the host files' sources and the
+# profile's host keys): a change to them ships.
+carries_payload = true
+# What does NOT reach the image; every other path does. Regular expressions,
+# each matched from the start of the path. The host files' sources
+# (`deploy/dp-run` and the rest) and the hooks are the payload, so they ship.
+non_shipping = [
+  'docs/',
+  'sizing/',
+  '\.github/',
+  '\.githooks/',
+  '\.claude/',
+  '\.gitignore$',
+  '\.gitmodules$',
+  '.*\.md$',
+  'deploy/tests/',
+  'tests/',
+  'programme$',
+  'programme/',
+]
+
+[scripts]
+# The application's own scripts: a commit to `main` touching one is warned about.
+groups = ["deploy/", "turpin/hooks/", "sizing/"]
+
+[versions]
+# The subject of every commit starts with this stamp (CLAUDE.md); group 1 is the
+# app version and group 2 the rest of the subject.
+stamp = '^dp ([0-9]+\.[0-9]+\.[0-9]+): (.+)'
+# The stamp as the bump after a release writes it.
+stamp_form = "dp <X.Y.Z>: <subject>"
+
+[versions.app]
+# The first line of `file` matching `pattern` holds the app version (group 1);
+# `turpin build` and `turpin release` read it.
+file = "Cargo.toml"
+pattern = '^version\s*=\s*"([^"]+)"'
+
+[versions.bump]
+# A change is a version bump only when it touches `required` and optionally the
+# rest of `files`, and every changed line matches `line`.
+files = ["Cargo.toml", "Cargo.lock"]
+required = ["Cargo.toml"]
+line = '^[-+]version = "[0-9]+\.[0-9]+\.[0-9]+"$'
+
+[turpin]
+# Timers start containers that run to completion; the deploy runs no Compose.
+workload = "jobs"
+candidates = "dark-portal/candidates"
+releases = "dark-portal/releases"
+# One image, carrying the payload.
+images = ["dp"]
+payload_image = "dp"
+login = "docker-config"
+fallback = "There is no earlier deploy to go back to. No job runs until a deploy succeeds. Fix the cause, on the host or in a new release, and deploy again with turpin deploy; do not write current.env or state by hand. See docs/5.3.3, After a failed first deploy. Bronze is untouched."
+
+[turpin.build]
+# The builder uses the non-production VM's own identity.
+on = "dark-portal-nonprod"
+login = "oci-instance-principal"
+
+[turpin.release]
+# The one identity that writes releases: the non-production VM, as user
+# `dp-release`, which the alias names.
+copy_on = "dark-portal-release"
+copy_login = "oci-api-key"
+
+# Each environment installs its own copy, `{env}` being its name (docs/5.3.7
+# *The host files*): an instance-named unit file, which systemd prefers to the
+# template.
+[[turpin.host_files]]
+src = "deploy/dp-run"
+dest = "/usr/local/libexec/dp/{env}/dp-run"
+mode = "0755"
+
+[[turpin.host_files]]
+src = "deploy/dp-adhoc"
+dest = "/usr/local/libexec/dp/{env}/dp-adhoc"
+mode = "0755"
+
+[[turpin.host_files]]
+src = "deploy/systemd/dp-hourly@.service"
+dest = "/etc/systemd/system/dp-hourly@{env}.service"
+mode = "0644"
+
+[[turpin.host_files]]
+src = "deploy/systemd/dp-hourly@.timer"
+dest = "/etc/systemd/system/dp-hourly@{env}.timer"
+mode = "0644"
+enable = true
+
+[[turpin.host_files]]
+src = "deploy/systemd/dp-daily@.service"
+dest = "/etc/systemd/system/dp-daily@{env}.service"
+mode = "0644"
+
+[[turpin.host_files]]
+src = "deploy/systemd/dp-daily@.timer"
+dest = "/etc/systemd/system/dp-daily@{env}.timer"
+mode = "0644"
+enable = true
+
+[[turpin.host_files]]
+src = "deploy/systemd/dp-probe@.service"
+dest = "/etc/systemd/system/dp-probe@{env}.service"
+mode = "0644"
+
+[[turpin.host_files]]
+src = "deploy/systemd/dp-probe@.timer"
+dest = "/etc/systemd/system/dp-probe@{env}.timer"
+mode = "0644"
+enable = true

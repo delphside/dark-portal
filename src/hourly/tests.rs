@@ -12,9 +12,11 @@ use wiremock::{Mock, ResponseTemplate};
 use super::*;
 use crate::collect::clock::FakeClock;
 use crate::collect::failure::Failure;
+use crate::collect::lock;
 use crate::collect::test_support::{SECRET, Stub, TOKEN, http_date};
 use crate::config::Secret;
 use crate::error::ErrorType;
+use crate::settings::scheduling::LOCK_WAIT;
 use crate::test_support::{files_holding, logging};
 use crate::transform::test_support::{World, h, item_file, l};
 
@@ -642,6 +644,33 @@ fn hourly_exits_collects_status_where_the_lock_is_held_and_collect_failed() {
 }
 
 // ---------------------------------------------------------- the real steps
+
+// Guard 1 (5.3.7): `dp hourly` reads the state once it holds the lock, whether
+// `collect` took it for its rename or the run takes it for the later steps, so
+// a run the deploy holds off processes nothing and exits as the guard says.
+#[test]
+fn guard_1_a_refused_hourly_runs_no_step_after_collect() {
+    let dir = std::env::temp_dir().join(format!("dp-hourly-guard1-{}", std::process::id()));
+    for (what, run, reason, exit_wanted) in crate::guard::fixture::refusals(&dir) {
+        let mut w = World::new("hourly-guard-1");
+        w.snapshot(10, &[l(1, 100, 5)]);
+        w.config.run = run;
+        let clock = FakeClock::at("2026-11-20T10:40:00Z");
+        let report = run_with(&w.config, &clock, Endpoints::blizzard, &w.backend());
+        assert_eq!(report.reason, reason, "{what}: {report:?}");
+        assert_eq!(crate::error::exit_status(&report), exit_wanted, "{what}");
+        assert_eq!(
+            crate::transform::high_water_mark(&w.open()).unwrap(),
+            None,
+            "{what}: no hour was processed"
+        );
+        assert!(
+            lock::acquire(&w.config.lock_file, Duration::ZERO, &clock).is_ok(),
+            "{what}: the lock is released"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn the_real_steps_take_the_lock_once_and_run_one_hour_through() {

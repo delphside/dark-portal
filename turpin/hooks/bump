@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Runs in the worktree that bumps `main` after a release, once Turpin has
+# written the new version into Cargo.toml (design §8): Cargo.lock names the
+# `dp` package's version too, and `cargo build --locked` refuses a lock that
+# does not match. It edits the lock's `dp` entry in place, which needs no
+# network and no registry, and leaves every other entry alone.
+#
+# Exits: 0 done; 2 the version is missing or Cargo.lock has no `dp` entry.
+
+set -euo pipefail
+
+if [[ -z "${TURPIN_VERSION:-}" ]]; then
+    echo "bump: TURPIN_VERSION is not set" >&2
+    exit 2
+fi
+if ! grep -qx 'name = "dp"' Cargo.lock; then
+    echo "bump: Cargo.lock has no package dp" >&2
+    exit 2
+fi
+tmp=$(mktemp Cargo.lock.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+awk -v version="$TURPIN_VERSION" '
+    found && /^version = / { print "version = \"" version "\""; found = 0; next }
+    { found = ($0 == "name = \"dp\""); print }
+' Cargo.lock > "$tmp"
+cat "$tmp" > Cargo.lock

@@ -1466,7 +1466,7 @@ fn the_lock_is_held_for_the_whole_transform() {
 
 #[test]
 fn a_lock_held_past_the_wait_stops_the_run_with_a_blip_and_changes_nothing() {
-    let w = World::new("lock-held");
+    let w = World::unmigrated("lock-held");
     w.snapshot(10, &[l(1, 100, 1)]);
     let _held = lock::acquire(&w.config.lock_file, StdDuration::ZERO, &w.clock).unwrap();
     let report = w.run();
@@ -1596,14 +1596,14 @@ fn hour_processed_over_5_minutes_is_logged_as_a_warning() {
 
 #[test]
 fn transform_run_alone_counts_its_own_time_against_the_bound() {
-    // H10, TT3: the hour's own steps take no time; opening and migrating the
-    // lake, which no hook reaches, takes 301 s, and the run is shared out to
-    // the hour.
+    // H10, TT3: the hour's own steps take no time; opening the lake, which no
+    // hook reaches (the clock jumps once the job's scratch folder is made),
+    // takes 301 s, and the run is shared out to the hour.
     let w = World::new("bound-open");
     w.snapshot(10, &[l(1, 100, 1)]);
     let clock = SlowOnceWritten::new(
         "2026-11-26T11:40:00Z",
-        w.dir.join("lake.duckdb"),
+        crate::lake::scratch_dir(&w.config.data_dir),
         StdDuration::from_secs(301),
     );
     let report = run_with(&w.config, &clock, &w.backend());
@@ -1616,7 +1616,7 @@ fn a_run_with_no_hour_to_process_counts_nothing_against_the_bound() {
     let w = World::new("bound-no-hour");
     let clock = SlowOnceWritten::new(
         "2026-11-26T11:40:00Z",
-        w.dir.join("lake.duckdb"),
+        crate::lake::scratch_dir(&w.config.data_dir),
         StdDuration::from_secs(301),
     );
     let report = run_with(&w.config, &clock, &w.backend());
@@ -1626,7 +1626,7 @@ fn a_run_with_no_hour_to_process_counts_nothing_against_the_bound() {
 
 #[test]
 fn a_lock_on_another_file_is_refused_before_the_lake_is_opened() {
-    let w = World::new("lock-other-file");
+    let w = World::unmigrated("lock-other-file");
     w.snapshot(10, &[l(1, 100, 1)]);
     let other = w.dir.join("other.lock");
     let lent = lock::acquire(&other, StdDuration::ZERO, &w.clock).unwrap();
@@ -1643,6 +1643,74 @@ fn a_lock_on_another_file_is_refused_before_the_lake_is_opened() {
         !w.dir.join("lake.duckdb").exists(),
         "the lake was not opened"
     );
+}
+
+// ------------------------------------------------- the guards (5.3.7)
+
+// Guard 1, under the lock: a job the deploy holds off exits at once, with no
+// wait, having changed nothing, and the lock is released.
+#[test]
+fn guard_1_a_refused_run_exits_at_once_and_processes_nothing() {
+    let dir = std::env::temp_dir().join(format!("dp-transform-guard1-{}", std::process::id()));
+    for (what, run, reason, exit) in crate::guard::fixture::refusals(&dir) {
+        let mut w = World::new("guard-1");
+        w.snapshot(10, &[l(1, 100, 1)]);
+        w.config.run = run;
+        let report = w.run();
+        assert_eq!(report.reason, reason, "{what}");
+        assert_eq!(exit_status(&report), exit, "{what}");
+        assert!(w.clock.slept().is_empty(), "{what}: no wait");
+        assert_eq!(mark(&w.open()), None, "{what}: no hour was processed");
+        assert!(
+            lock::acquire(&w.config.lock_file, StdDuration::ZERO, &w.clock).is_ok(),
+            "{what}: the lock is released"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The jobs' table and the guards' bullets: a state that lets jobs run is no
+// refusal, whatever the earlier states were.
+#[test]
+fn guard_1_a_deploy_that_has_finished_lets_the_run_go_on() {
+    let w = World::new("guard-1-finished");
+    w.snapshot(10, &[l(1, 100, 1)]);
+    for state in ["preparing: pre-deploy", "finished", "restored"] {
+        crate::guard::fixture::set_state(&w.config.run, state);
+        assert_eq!(w.run().outcome, Severity::Ok, "{state}");
+    }
+}
+
+// Guard 2: only `dp migrate` migrates.
+#[test]
+fn guard_2_a_lake_behind_its_image_is_refused_with_exit_2_and_left_unmigrated() {
+    let w = World::unmigrated("guard-2-behind");
+    w.snapshot(10, &[l(1, 100, 1)]);
+    w.open_unmigrated()
+        .migrate_first(3, chrono::Utc::now())
+        .unwrap();
+    let report = w.run();
+    assert_eq!(report.reason, "LAKE_NOT_AT_IMAGE_LEVEL", "{report:#?}");
+    assert_eq!(report.metadata["lake_level"], "behind");
+    assert_eq!(exit_status(&report), ExitStatus::Fundamental);
+    assert_eq!(
+        w.open_unmigrated().level().unwrap(),
+        crate::lake::Level::Behind
+    );
+}
+
+#[test]
+fn guard_2_a_lake_ahead_of_its_image_is_refused_with_exit_2() {
+    let w = World::new("guard-2-ahead");
+    w.snapshot(10, &[l(1, 100, 1)]);
+    w.open_unmigrated()
+        .connection()
+        .execute_batch("INSERT INTO meta.migration VALUES (99, 'future', now())")
+        .unwrap();
+    let report = w.run();
+    assert_eq!(report.reason, "LAKE_NOT_AT_IMAGE_LEVEL", "{report:#?}");
+    assert_eq!(report.metadata["lake_level"], "ahead");
+    assert_eq!(exit_status(&report), ExitStatus::Fundamental);
 }
 
 // ------------------------------------------------------------ DuckLake's limits
@@ -2347,6 +2415,8 @@ fn a_rebuild_raises_the_hour_warnings_again_for_every_hour_it_processes() {
             std::fs::remove_file(entry.path()).unwrap();
         }
     }
+    // Only `dp migrate` migrates: the rebuilt lake is migrated before the run.
+    w.open_unmigrated().migrate(chrono::Utc::now()).unwrap();
     let again = warned_of(&w.run()).join(",");
     assert_eq!(again, first);
 }

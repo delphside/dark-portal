@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Step 7 of a deploy, after `save-state`: migrates the lake with the new image
+# (docs/5.3.7 *What each hook does*).
+#
+# It runs `dp migrate --expect SUM --record FILE` through the `dp-run` of the
+# deploy's payload, holding the VM-wide lock (waiting the lock wait). `SUM` is
+# the checksum `save-state` recorded; `FILE`, named for the deploy under the
+# data folder, is `dp migrate`'s record, which the hook copies into the deploy's
+# folder as `migrate.json` once `dp migrate` has passed. What `dp migrate` does
+# with the catalog's checksum is its own.
+#
+# Exits:
+#   0   `dp migrate` passed, or had nothing to do
+#   any other status is `dp migrate`'s own, `75` included, and fails the deploy;
+#   1   the record could not be copied
+#   2   a setting, a variable or `save-state`'s checksum is missing, or the
+#       lock wait ran out
+
+set -euo pipefail
+# shellcheck source=common.sh
+. "$(dirname "$0")/common.sh"
+
+the_deploy
+load_env
+need DP_DATA_DIR
+deploy_dir=$TURPIN_DEPLOY_DIR
+
+if [[ ! -f "$deploy_dir/catalog.complete" || ! -f "$deploy_dir/catalog.sha256" ]]; then
+    die 2 "save-state left no complete copy: there is no checksum to expect"
+fi
+line=$(< "$deploy_dir/catalog.sha256")
+if [[ "$line" == "no catalog" ]]; then
+    expect=$line
+else
+    expect=${line%% *}
+fi
+
+take_lock || die 2 "the VM-wide lock was not free within ${DP_LOCK_WAIT}s"
+
+record="$DP_DATA_DIR/state/migrate-$TURPIN_DEPLOY.json"
+status=0
+dp_run migrate --expect "$expect" --record "$record" || status=$?
+if ((status != 0)); then
+    exit "$status"
+fi
+
+in_image "$DP_DATA_DIR:ro" "$deploy_dir" -- "$COPY_OUT_SCRIPT" \
+    "$record" "$deploy_dir/migrate.json" "$(id -u)" "$(id -g)" \
+    || die 1 "the record $record could not be copied to the deploy's folder"

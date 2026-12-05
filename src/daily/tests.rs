@@ -20,12 +20,14 @@ use wiremock::{Mock, ResponseTemplate};
 use super::*;
 use crate::collect::clock::FakeClock;
 use crate::collect::failure::io_failure;
+use crate::collect::lock;
 use crate::collect::snapshot::{quoted, timestamp};
 use crate::collect::test_support::{SECRET, Stub, TOKEN};
 use crate::collect::window::window_end;
 use crate::config::Secret;
 use crate::error::{Severity, exit_status};
 use crate::settings::collection::HTTP_TIMEOUT_SNAPSHOT;
+use crate::settings::scheduling::LOCK_WAIT;
 use crate::settings::scheduling::{
     DAILY_AFTER_CLOSE_ALLOWANCE, DAILY_RETRY_INTERVAL, DAILY_RUN_TIME_LIMIT, DAY_CLOSE_BOUND,
     TEMPORARY_FILE_MARGIN,
@@ -2452,6 +2454,128 @@ fn run_retrying(w: &World, clock: &dyn Clock) -> Report {
     retrying(clock, &mut || {
         run_with(&w.config, clock, nowhere(), &w.backend(), None)
     })
+}
+
+// ------------------------------------------------- the guards (5.3.7)
+
+// Guard 1: a refused attempt exits at once (the jobs' table), changing nothing.
+#[test]
+fn guard_1_a_refused_attempt_exits_at_once_and_closes_nothing() {
+    let dir = std::env::temp_dir().join(format!("dp-daily-guard1-{}", std::process::id()));
+    for (what, run, reason, exit) in crate::guard::fixture::refusals(&dir) {
+        let mut w = world("daily-guard-1");
+        w.config.run = run;
+        let clock = FakeClock::at(NOW);
+        let report = run_with(&w.config, &clock, nowhere(), &w.backend(), None);
+        assert_eq!(report.reason, reason, "{what}");
+        assert_eq!(exit_status(&report), exit, "{what}");
+        assert!(clock.slept().is_empty(), "{what}: one attempt, no wait");
+        assert!(
+            !report.metadata.contains_key("days_closed"),
+            "{what}: nothing was closed"
+        );
+        assert!(
+            lock::acquire(&w.config.lock_file, Duration::ZERO, &clock).is_ok(),
+            "{what}: the lock is released"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The jobs' table: "its retry checks again at each attempt". The deploy ends
+// after the first retry interval, and the second attempt runs the day.
+#[test]
+fn guard_1_a_retry_reads_the_state_again_and_goes_on_when_the_deploy_has_ended() {
+    let w = world("daily-guard-1-retry");
+    crate::guard::fixture::set_state(&w.config.run, "changing: deploy 7");
+    let clock = crate::guard::fixture::DeployEnds::new(NOW, &w.config.run, 1, "finished");
+    let report = run_retrying(&w, &clock);
+    // The attempts after the deploy ended may be too late to close for another reason: the state is what this reads.
+    assert!(
+        report.metadata["attempts"].parse::<u32>().unwrap() >= 2,
+        "{report:?}"
+    );
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert_eq!(clock.inner.slept()[0], DAILY_RETRY_INTERVAL);
+}
+
+#[test]
+fn guard_1_a_state_that_lasts_is_retried_until_the_retries_end() {
+    let w = world("daily-guard-1-lasts");
+    crate::guard::fixture::set_state(&w.config.run, "changing: deploy 7");
+    let clock = FakeClock::at(NOW);
+    let report = run_retrying(&w, &clock);
+    assert_eq!(report.reason, "DEPLOY_CHANGING");
+    assert_eq!(code(&report), 75);
+    let attempts: usize = report.metadata["attempts"].parse().unwrap();
+    assert!(attempts > 1, "{report:?}");
+    assert_eq!(clock.slept().len(), attempts - 1);
+}
+
+// "`dp daily`'s retry stops on that error, so the daily's process ends".
+#[test]
+fn guard_1_image_changed_ends_the_process_with_one_attempt_and_no_wait() {
+    let mut w = world("daily-image-changed");
+    w.config.run =
+        crate::guard::fixture::mounted(&w.dir, "finished", Some("registry.invalid/dp@sha256:bbbb"));
+    let clock = FakeClock::at(NOW);
+    let report = run_retrying(&w, &clock);
+    assert_eq!(report.reason, "IMAGE_CHANGED");
+    assert_eq!(code(&report), 75);
+    assert_eq!(report.metadata["attempts"], "1");
+    assert!(clock.slept().is_empty());
+}
+
+#[test]
+fn a_75_that_is_not_image_changed_is_retried_as_before() {
+    let clock = FakeClock::at(NOW);
+    let mut calls = 0;
+    let report = retrying(&clock, &mut || {
+        calls += 1;
+        Report::fatal(ErrorType::TechnicalBlip, "LOCK_WAIT_EXPIRED", "held")
+    });
+    assert!(calls > 1);
+    assert_eq!(report.reason, "LOCK_WAIT_EXPIRED");
+    let mut calls = 0;
+    let report = retrying(&FakeClock::at(NOW), &mut || {
+        calls += 1;
+        Report::fatal(ErrorType::TechnicalBlip, IMAGE_CHANGED, "moved")
+    });
+    assert_eq!(calls, 1);
+    assert_eq!(report.reason, IMAGE_CHANGED);
+}
+
+// "a restarted `dp daily` makes one attempt": `dp-run` sets `DP_RESTARTED`.
+#[test]
+fn guard_1_a_restarted_daily_makes_one_attempt_where_a_first_start_retries() {
+    let mut w = world("daily-restarted");
+    crate::guard::fixture::set_state(&w.config.run, "changing: deploy 7");
+    let clock = FakeClock::at(NOW);
+    let first = run(&w.config, &clock, nowhere());
+    assert!(first.metadata["attempts"].parse::<u32>().unwrap() > 1);
+
+    w.config.restarted = true;
+    let clock = FakeClock::at(NOW);
+    let again = run(&w.config, &clock, nowhere());
+    assert_eq!(again.reason, "DEPLOY_CHANGING");
+    assert_eq!(again.metadata["attempts"], "1");
+    assert!(clock.slept().is_empty());
+}
+
+// Guard 2.
+#[test]
+fn guard_2_a_daily_does_not_migrate_a_lake_behind_its_image() {
+    let w = World::unmigrated("daily-guard-2");
+    w.open_unmigrated()
+        .migrate_first(2, chrono::Utc::now())
+        .unwrap();
+    let report = go(&w);
+    assert_eq!(report.reason, "LAKE_NOT_AT_IMAGE_LEVEL", "{report:#?}");
+    assert_eq!(code(&report), 2);
+    assert_eq!(
+        w.open_unmigrated().level().unwrap(),
+        crate::lake::Level::Behind
+    );
 }
 
 // ------------------------------------------- the close that cannot finish

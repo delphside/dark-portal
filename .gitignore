@@ -1,3 +1,7 @@
+# Turpin's build output: the OCI layouts and the payload the Dockerfile copies
+/.turpin/
+/.turpin-payload/
+
 # Rust builds
 /target
 **/target

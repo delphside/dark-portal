@@ -1,5 +1,5 @@
 # The build context is what the image's build needs and no more: the source,
-# the SQL it embeds and the lockfile. Nothing local, large or secret.
+# the SQL it embeds, the lockfile and Turpin's payload. Nothing local, large or secret.
 *
 !Cargo.toml
 !Cargo.lock
@@ -7,3 +7,4 @@
 !src
 !sql
 !examples
+!.turpin-payload
