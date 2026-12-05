@@ -18,9 +18,11 @@
 //!
 //! `FILE` is a JSON object ([`Record`]) that the `restore-state` hook reads:
 //! `state` (`migrating` or `migrated`), `before` (the checksum the run acted
-//! on), and once migrated `applied` (the versions applied, `[]` for none) and
+//! on), and once migrated `applied` (the versions applied, `[]` for none and a catalog unchanged; see [`Record::applied`]) and
 //! `checksum` (the checksum). `--check` writes nothing, opens the lake read-only
-//! and exits `0` at the image's migration level, `2` behind or ahead.
+//! and answers as a question (1.10 *What a script's exit status means*): `0`
+//! at the image's migration level, `1` behind or ahead (`LAKE_NOT_AT_IMAGE_LEVEL`),
+//! `2` or more where it could not judge.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -98,7 +100,8 @@ pub struct MigrateArgs {
     #[arg(long, value_name = "FILE", requires = "expect")]
     pub record: Option<PathBuf>,
     /// Write nothing and take no lock: exit 0 where the lake is at this
-    /// image's migration level, 2 where it is behind or ahead.
+    /// image's migration level, 1 where it is behind or ahead, 2 where it
+    /// could not tell.
     #[arg(long, conflicts_with_all = ["expect", "record"])]
     pub check: bool,
 }
@@ -111,9 +114,12 @@ pub struct Record {
     pub state: String,
     /// The checksum the run acted on.
     pub before: String,
-    /// The versions applied: empty for none. Set once migrated.
+    /// What was applied: the migration versions (numbers), empty for none, and
+    /// the string `catalog-format` where the catalog changed with no migration
+    /// applied (the DuckLake extension upgraded it on attach), so that `[]` always
+    /// means a catalog unchanged. Set once migrated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub applied: Option<Vec<u32>>,
+    pub applied: Option<Vec<serde_json::Value>>,
     /// The catalog's checksum after the migrations. Set once migrated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checksum: Option<String>,
@@ -121,6 +127,9 @@ pub struct Record {
 
 #[cfg(test)]
 mod tests;
+
+/// What `applied` holds for a catalog the extension changed with no migration.
+const CATALOG_FORMAT: &str = "catalog-format";
 
 const MIGRATING: &str = "migrating";
 const MIGRATED: &str = "migrated";
@@ -148,7 +157,7 @@ pub(crate) fn run_with(
     if args.check {
         return match crate::lake::Lake::level_of(backend) {
             Ok(Level::Current) => Report::ok().with_metadata("lake_level", "current"),
-            Ok(other) => fatal(other.refusal()),
+            Ok(other) => fatal(other.answer()),
             Err(failure) => fatal(failure),
         };
     }
@@ -214,7 +223,10 @@ fn migrate(
 
     let after = checksum(&catalog).map_err(stop)?;
     state.state = MIGRATED.to_owned();
-    state.applied = Some(applied.clone());
+    // The record says what changed the catalog: with no migration applied but
+    // other bytes, the extension changed it on attach, and `restore-state` must
+    // not take `[]` to mean it was left alone.
+    state.applied = Some(applied_record(&applied, &found, &after));
     state.checksum = Some(after.to_string());
     write_record(record, &state).map_err(stop)?;
 
@@ -237,6 +249,16 @@ fn migrate(
             warned(report, vec![warning])
         }
     })
+}
+
+/// What the record's `applied` holds: the versions applied, and
+/// [`CATALOG_FORMAT`] where none was applied and the catalog's bytes changed.
+fn applied_record(applied: &[u32], before: &Checksum, after: &Checksum) -> Vec<serde_json::Value> {
+    let mut changes: Vec<serde_json::Value> = applied.iter().map(|v| (*v).into()).collect();
+    if applied.is_empty() && before != after {
+        changes.push(CATALOG_FORMAT.into());
+    }
+    changes
 }
 
 /// The catalog's checksum: the SHA-256 of the file, read in blocks, or that it

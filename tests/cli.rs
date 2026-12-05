@@ -54,7 +54,7 @@ fn migrate_needs_its_options_and_no_secret() {
         .env("DP_DATA_DIR", &dir)
         .output()
         .expect("the dp binary runs");
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(1));
     let log = String::from_utf8_lossy(&output.stderr);
     assert!(log.contains("LAKE_NOT_AT_IMAGE_LEVEL"), "{log}");
     assert!(!log.contains("MISSING_SETTING"), "{log}");

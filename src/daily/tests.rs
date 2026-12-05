@@ -2537,7 +2537,7 @@ fn a_75_that_is_not_image_changed_is_retried_as_before() {
     assert!(calls > 1);
     assert_eq!(report.reason, "LOCK_WAIT_EXPIRED");
     let mut calls = 0;
-    let report = retrying(&clock, &mut || {
+    let report = retrying(&FakeClock::at(NOW), &mut || {
         calls += 1;
         Report::fatal(ErrorType::TechnicalBlip, IMAGE_CHANGED, "moved")
     });

@@ -88,6 +88,23 @@ impl Drop for World {
     }
 }
 
+fn versions(v: &[u32]) -> Vec<serde_json::Value> {
+    v.iter().map(|n| (*n).into()).collect()
+}
+
+// `restore-state` leaves the catalog where `applied` is `[]`, so `[]` must mean
+// the catalog's bytes are unchanged.
+#[test]
+fn applied_is_empty_only_where_the_catalog_is_unchanged() {
+    let a = Checksum::Sha256("a".repeat(64));
+    let b = Checksum::Sha256("b".repeat(64));
+    let format = vec![serde_json::json!("catalog-format")];
+    assert_eq!(applied_record(&[], &a, &a), Vec::<serde_json::Value>::new());
+    assert_eq!(applied_record(&[], &a, &b), format);
+    assert_eq!(applied_record(&[], &Checksum::NoCatalog, &b), format);
+    assert_eq!(applied_record(&[4, 5], &a, &b), versions(&[4, 5]));
+}
+
 fn every_version() -> Vec<u32> {
     MIGRATIONS.iter().map(|m| m.version).collect()
 }
@@ -106,7 +123,7 @@ fn a_lake_with_no_catalog_matches_no_catalog_and_is_made_and_migrated() {
     let record = w.record_now();
     assert_eq!(record.state, MIGRATED);
     assert_eq!(record.before, "no catalog");
-    assert_eq!(record.applied, Some(every_version()));
+    assert_eq!(record.applied, Some(versions(&every_version())));
     assert_eq!(record.checksum, Some(w.sum().to_string()));
 }
 
@@ -119,7 +136,7 @@ fn a_catalog_matching_sum_applies_what_the_lake_lacks_and_records_it() {
     assert_eq!(exit_status(&report), ExitStatus::Completed, "{report:#?}");
     let record = w.record_now();
     assert_eq!(record.before, before.to_string());
-    assert_eq!(record.applied, Some(vec![4, 5]));
+    assert_eq!(record.applied, Some(versions(&[4, 5])));
     assert_eq!(record.checksum, Some(w.sum().to_string()));
     assert_ne!(w.sum(), before);
     assert_eq!(w.lake().level().unwrap(), Level::Current);
@@ -298,7 +315,7 @@ fn check_exits_0_at_the_image_level_and_2_behind_or_ahead() {
         data_dir: w.dir.join("fresh"),
     };
     let report = run_with(&w.dir, &ducklake, &World::check_args(), &w.clock);
-    assert_eq!(exit_status(&report), ExitStatus::Fundamental, "{report:#?}");
+    assert_eq!(exit_status(&report), ExitStatus::Business, "{report:#?}");
     assert_eq!(report.reason, "LAKE_NOT_AT_IMAGE_LEVEL");
     assert_eq!(report.metadata["lake_level"], "behind");
     assert!(
@@ -309,7 +326,7 @@ fn check_exits_0_at_the_image_level_and_2_behind_or_ahead() {
     w.migrated_to(3);
     let report = w.run(&World::check_args());
     assert_eq!(report.metadata["lake_level"], "behind");
-    assert_eq!(exit_status(&report).code(), 2);
+    assert_eq!(exit_status(&report).code(), 1);
 
     w.migrated_to(MIGRATIONS.len());
     let report = w.run(&World::check_args());
@@ -318,7 +335,7 @@ fn check_exits_0_at_the_image_level_and_2_behind_or_ahead() {
     w.mark_newer_than_dp();
     let report = w.run(&World::check_args());
     assert_eq!(report.metadata["lake_level"], "ahead");
-    assert_eq!(exit_status(&report).code(), 2);
+    assert_eq!(exit_status(&report).code(), 1);
 }
 
 #[test]
@@ -336,7 +353,7 @@ fn check_writes_nothing() {
     };
     let before = (files(&w.dir), files(&w.dir.join("lake")));
     let report = w.run(&World::check_args());
-    assert_eq!(exit_status(&report).code(), 2);
+    assert_eq!(exit_status(&report).code(), 1);
     assert_eq!(w.sum(), sum, "the catalog is byte for byte the same");
     assert_eq!((files(&w.dir), files(&w.dir.join("lake"))), before);
     assert!(!w.record().exists());

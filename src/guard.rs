@@ -210,9 +210,11 @@ fn current_image(run_dir: &Path) -> Result<Option<String>, Refusal> {
 
 /// The value of the `TURPIN_IMAGE_DP` line of a `current.env`.
 fn image_in(text: &str) -> Option<String> {
-    text.lines()
+    // As `dp-run` reads it, `sed -n 's/^TURPIN_IMAGE_DP=\(.*\)$/\1/p' | head -n 1`:
+    // the first such line, its value whole, with no trimming.
+    text.split('\n')
         .find_map(|line| line.strip_prefix(IMAGE_LINE)?.strip_prefix('='))
-        .map(|value| value.trim().to_owned())
+        .map(str::to_owned)
         .filter(|value| !value.is_empty())
 }
 
@@ -507,6 +509,28 @@ mod tests {
             Some((IMAGE_CHANGED.to_owned(), ExitStatus::Blip))
         );
         assert_eq!(IMAGE_CHANGED, "IMAGE_CHANGED");
+    }
+
+    // As `dp-run`'s sed reads it: the first line, the value whole, no trimming.
+    #[test]
+    fn the_image_is_read_as_dp_run_reads_it_with_no_trimming() {
+        assert_eq!(
+            image_in("TURPIN_IMAGE_DP=a@sha256:1\n"),
+            Some("a@sha256:1".into())
+        );
+        assert_eq!(image_in("TURPIN_IMAGE_DP= a \n"), Some(" a ".into()));
+        assert_eq!(
+            image_in("TURPIN_IMAGE_DP=first\nTURPIN_IMAGE_DP=second\n"),
+            Some("first".into())
+        );
+        assert_eq!(image_in(" TURPIN_IMAGE_DP=x\n"), None);
+        // A value with trailing white space is not the image the job runs on.
+        let dir = folder("untrimmed");
+        let run = mounted(&dir, "finished", Some(&format!("{IMAGE} ")));
+        assert_eq!(
+            verdict(&run),
+            Some((IMAGE_CHANGED.to_owned(), ExitStatus::Blip))
+        );
     }
 
     #[test]

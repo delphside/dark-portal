@@ -95,13 +95,23 @@ impl Level {
 
     /// The failure of a job that finds the lake at another level.
     pub(crate) fn refusal(self) -> Failure {
+        self.failure(ErrorType::TechnicalFundamental)
+    }
+
+    /// The answer *no* of `dp migrate --check`, a question answered (1.10 *What
+    /// a script's exit status means*): exit `1`, where a job's refusal is `2`.
+    pub(crate) fn answer(self) -> Failure {
+        self.failure(ErrorType::Business)
+    }
+
+    fn failure(self, error_type: ErrorType) -> Failure {
         let words = match self {
             Level::Current => "current",
             Level::Behind => "behind",
             Level::Ahead => "ahead",
         };
         Failure::stop(
-            ErrorType::TechnicalFundamental,
+            error_type,
             "LAKE_NOT_AT_IMAGE_LEVEL",
             "The lake is not at the migration level of this image; only a deploy's migrate changes it.",
         )
