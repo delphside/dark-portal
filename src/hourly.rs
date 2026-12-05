@@ -15,7 +15,6 @@ use crate::collect::{Clock, Endpoints};
 use crate::config::Config;
 use crate::error::{ExitStatus, Report, Severity, exit_status, warned, worst_type};
 use crate::lake::Backend;
-use crate::settings::scheduling::LOCK_WAIT;
 use crate::{collect, export, items, transform};
 
 /// The four steps. Each later step is lent the lock `dp hourly` holds.
@@ -118,7 +117,7 @@ pub(crate) fn run_steps(config: &Config, clock: &dyn Clock, steps: &Steps<'_>) -
     // failed first) the later steps still run, so the lock is taken here.
     let held = match kept {
         Some(lock) => Ok(lock),
-        None => lock::acquire(&config.lock_file, LOCK_WAIT, clock),
+        None => crate::guard::take(config, clock),
     };
     match held {
         Ok(held) => {

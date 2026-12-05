@@ -45,7 +45,10 @@
 //! on the day it started, or the [`DAILY_RETRIES_SPAN`] after it started where
 //! that is earlier, so a run started early or by hand cannot outrun the daily
 //! run time limit. The status is the last attempt's, honest: `75` where the
-//! retries ran out.
+//! retries ran out. A `75` with the error `IMAGE_CHANGED` ([`crate::guard`]) is
+//! not retried: a deploy changed the image, and the process ends for `dp-run` to
+//! start `dp daily` again on the new one. A state that holds jobs off is
+//! retried, and each attempt reads it again.
 //!
 //! **Timings** ([`crate::bound`]): the report carries the time of the close
 //! (`close_seconds`), the export, the push, the deletions (`expiry_seconds`),
@@ -65,16 +68,17 @@ use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, Utc};
 
 use crate::bound;
 use crate::collect::failure::Failure;
-use crate::collect::lock::{self, Lock};
+use crate::collect::lock::Lock;
 use crate::collect::{Clock, Endpoints};
 use crate::config::Config;
 use crate::error::{ErrorType, ExitStatus, Report, Severity, exit_status, warned, worst_type};
 use crate::export::{self, Writer};
+use crate::guard::IMAGE_CHANGED;
 use crate::items::fetch_end;
 use crate::lake::{Backend, Lake};
 use crate::settings::scheduling::{
     DAILY_AFTER_CLOSE_ALLOWANCE, DAILY_RETRIES_END_HOUR_UTC, DAILY_RETRIES_SPAN,
-    DAILY_RETRY_INTERVAL, DAY_CLOSE_BOUND, LOCK_WAIT,
+    DAILY_RETRY_INTERVAL, DAY_CLOSE_BOUND,
 };
 use crate::settings::storage::BRONZE_KEEP_HOST_SNAPSHOTS;
 use crate::transform::fatal;
@@ -86,7 +90,7 @@ use transport::Transport;
 /// it exits `75` and the retries have not ended ([`retrying`]).
 pub fn run(config: &Config, clock: &dyn Clock, endpoints: Endpoints) -> Report {
     let transport = transport::from_config(config);
-    retrying(clock, &mut || {
+    let mut attempt = || {
         run_with(
             config,
             clock,
@@ -96,7 +100,13 @@ pub fn run(config: &Config, clock: &dyn Clock, endpoints: Endpoints) -> Report {
             },
             transport.as_deref(),
         )
-    })
+    };
+    // A run `dp-run` started again after `IMAGE_CHANGED` makes one attempt: its
+    // predecessor spent the retries (5.3.7 *How a job learns its image*).
+    if config.restarted {
+        return attempt().with_metadata("attempts", "1");
+    }
+    retrying(clock, &mut attempt)
 }
 
 /// When the retries end for a run that started at `start`: 03:00 UTC (the
@@ -121,7 +131,9 @@ pub(crate) fn retrying(clock: &dyn Clock, attempt: &mut dyn FnMut() -> Report) -
     loop {
         attempts += 1;
         let report = attempt().with_metadata("attempts", attempts.to_string());
-        if exit_status(&report) != ExitStatus::Blip {
+        // A `75` that the image changed is not helped by waiting: the process
+        // ends, and `dp-run` starts the job again on the new image (5.3.7).
+        if exit_status(&report) != ExitStatus::Blip || report.reason == IMAGE_CHANGED {
             return report;
         }
         let next = clock.now()
@@ -170,7 +182,7 @@ pub(crate) fn run_hooked(
     before_commit: &dyn Fn() -> Result<(), Failure>,
     write: Writer<'_>,
 ) -> Report {
-    let held = match lock::acquire(&config.lock_file, LOCK_WAIT, clock) {
+    let held = match crate::guard::take(config, clock) {
         Ok(held) => held,
         Err(failure) => return fatal(failure),
     };
@@ -225,8 +237,7 @@ impl Steps<'_> {
         if left < DAY_CLOSE_BOUND + DAILY_AFTER_CLOSE_ALLOWANCE {
             return Err(Box::new(too_late(left)));
         }
-        let lake = Lake::open(self.backend, &crate::lake::scratch_dir(&config.data_dir))
-            .and_then(|lake| lake.migrate(now).map(|_| lake))
+        let lake = Lake::open_at_level(self.backend, &crate::lake::scratch_dir(&config.data_dir))
             .and_then(|lake| lake.load_profiles().map(|()| lake))
             .map_err(|failure| Box::new(fatal(failure)))?;
 

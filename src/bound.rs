@@ -37,7 +37,7 @@ impl HourTimes {
 
     /// Adds one step's run: each hour it processed with its own time (`hours`),
     /// and the rest of the run's time (`whole`, less those times: opening and
-    /// migrating the lake, the vocabulary, the reference table, the files that
+    /// opening the lake, the vocabulary, the reference table, the files that
     /// are not an hour's) shared evenly across those hours, which is the one
     /// hour in steady state. A run that processed no hour adds nothing.
     pub(crate) fn add_run(&self, hours: &[(Hour, Duration)], whole: Duration) {
