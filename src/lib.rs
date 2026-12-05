@@ -14,9 +14,11 @@ pub mod config;
 pub mod daily;
 pub mod error;
 pub mod export;
+pub mod guard;
 pub mod hourly;
 pub mod items;
 pub mod lake;
+pub mod migrate;
 pub mod probe;
 pub mod settings;
 #[cfg(test)]

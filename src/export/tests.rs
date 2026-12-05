@@ -8,6 +8,7 @@ use duckdb::Connection;
 
 use super::*;
 use crate::collect::clock::FakeClock;
+use crate::collect::lock;
 use crate::error::{ErrorType, ExitStatus, Severity, exit_status};
 use crate::transform::test_support::{World, h, item_file, l};
 
@@ -637,7 +638,7 @@ fn a_run_that_wrote_no_hour_counts_nothing_against_the_bound() {
 
 #[test]
 fn a_lock_on_another_file_is_refused_before_the_lake_is_opened() {
-    let w = World::new("export-other-lock");
+    let w = World::unmigrated("export-other-lock");
     let lent = lock::acquire(&w.dir.join("other.lock"), Duration::ZERO, &w.clock).unwrap();
     let report = run_locked(
         &w.config,
@@ -650,6 +651,42 @@ fn a_lock_on_another_file_is_refused_before_the_lake_is_opened() {
     assert!(
         !w.dir.join("lake.duckdb").exists(),
         "the lake was not opened"
+    );
+}
+
+// The guards of 5.3.7, as the transform's tests state them.
+#[test]
+fn guard_1_a_refused_export_exits_at_once_and_writes_nothing() {
+    let dir = std::env::temp_dir().join(format!("dp-export-guard1-{}", std::process::id()));
+    for (what, run, reason, exit) in crate::guard::fixture::refusals(&dir) {
+        let mut w = World::new("export-guard-1");
+        w.snapshot(10, &[l(1, 100, 1)]).run();
+        w.config.run = run;
+        let report = export_it(&w);
+        assert_eq!(report.reason, reason, "{what}");
+        assert_eq!(exit_status(&report), exit, "{what}");
+        assert!(w.clock.slept().is_empty(), "{what}: no wait");
+        assert!(written(&w).is_empty(), "{what}: nothing was written");
+        assert!(
+            lock::acquire(&w.config.lock_file, Duration::ZERO, &w.clock).is_ok(),
+            "{what}: the lock is released"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn guard_2_an_export_does_not_migrate_a_lake_behind_its_image() {
+    let w = World::unmigrated("export-guard-2");
+    w.open_unmigrated()
+        .migrate_first(2, chrono::Utc::now())
+        .unwrap();
+    let report = export_it(&w);
+    assert_eq!(report.reason, "LAKE_NOT_AT_IMAGE_LEVEL", "{report:#?}");
+    assert_eq!(exit_status(&report), ExitStatus::Fundamental);
+    assert_eq!(
+        w.open_unmigrated().level().unwrap(),
+        crate::lake::Level::Behind
     );
 }
 
@@ -803,7 +840,7 @@ fn export_run_alone_exits_by_its_errors_type_when_the_lake_fails_to_open() {
     assert_eq!(exit_status(&report).code(), 2);
 
     // A lake whose migration record is not what dp wrote: migrating fails.
-    let w = World::new("export-lake-failed");
+    let w = World::unmigrated("export-lake-failed");
     {
         let lake = w.open_unmigrated();
         lake.execute(

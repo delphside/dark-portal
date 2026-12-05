@@ -41,7 +41,6 @@ use crate::settings::collection::{
     POLL_INTERVAL, REFRESH_WINDOW_END, REFRESH_WINDOW_START, REGION,
 };
 use crate::settings::collection::{SNAPSHOT_SHARE_LEAST_PERCENT, SNAPSHOT_TOO_SMALL_RUN};
-use crate::settings::scheduling::LOCK_WAIT;
 use crate::types::Hour;
 use lock::Lock;
 
@@ -213,7 +212,7 @@ fn collect(
     before_lock();
     // The pivot: the lock is held from the rename, and released where the run
     // ends, or kept by the caller.
-    let taken = lock::acquire(&config.lock_file, LOCK_WAIT, clock);
+    let taken = crate::guard::take_waiting(config, clock);
     // The file is this run's own and is not the hour's yet: where the lock is
     // not had, or the hour is collected, it goes (X6).
     if taken.is_err() || file.exists() {

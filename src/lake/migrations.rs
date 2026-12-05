@@ -6,9 +6,11 @@
 //! `001-meta.sql` makes the record's own table, so before it nothing is
 //! recorded.
 
+use std::path::Path;
+
 use chrono::{DateTime, Utc};
 
-use super::{CATALOG, Lake, lake_failure};
+use super::{Backend, CATALOG, Lake, lake_failure};
 use crate::collect::failure::Failure;
 use crate::collect::snapshot::{quoted, timestamp};
 use crate::error::{ErrorType, Report};
@@ -54,6 +56,59 @@ pub const MIGRATIONS: &[Migration] = &[
     },
 ];
 
+/// How the lake's migration level stands against the image's: the migrations
+/// it has applied against the ones the image embeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// The lake has applied exactly the image's migrations.
+    Current,
+    /// The lake lacks one of them: a deploy's `migrate` has not run.
+    Behind,
+    /// The lake holds a migration the image does not know: a newer image
+    /// migrated it.
+    Ahead,
+}
+
+impl Level {
+    /// The level of a lake that has applied `applied`.
+    fn of(applied: &[u32], migrations: &[Migration]) -> Level {
+        if applied
+            .iter()
+            .any(|v| !migrations.iter().any(|m| m.version == *v))
+        {
+            Level::Ahead
+        } else if migrations.iter().any(|m| !applied.contains(&m.version)) {
+            Level::Behind
+        } else {
+            Level::Current
+        }
+    }
+
+    /// Whether a DuckLake backend has no catalog yet, which no job but `dp
+    /// migrate` may make by opening it.
+    fn no_catalog(backend: &Backend) -> bool {
+        match backend {
+            Backend::DuckLake { data_dir } => !super::catalog_file(data_dir).exists(),
+            Backend::PlainFile(_) => false,
+        }
+    }
+
+    /// The failure of a job that finds the lake at another level.
+    pub(crate) fn refusal(self) -> Failure {
+        let words = match self {
+            Level::Current => "current",
+            Level::Behind => "behind",
+            Level::Ahead => "ahead",
+        };
+        Failure::stop(
+            ErrorType::TechnicalFundamental,
+            "LAKE_NOT_AT_IMAGE_LEVEL",
+            "The lake is not at the migration level of this image; only a deploy's migrate changes it.",
+        )
+        .with_metadata("lake_level", words)
+    }
+}
+
 impl Lake {
     /// Applies the migrations the lake lacks, in order, and returns the
     /// versions it applied. Rerun, it applies none.
@@ -65,6 +120,17 @@ impl Lake {
     /// failure, which leaves it unapplied.
     pub fn migrate(&self, now: DateTime<Utc>) -> Result<Vec<u32>, Failure> {
         self.migrate_with(MIGRATIONS, now)
+    }
+
+    /// The lake as an older `dp` left it: only the first `count` migrations
+    /// applied.
+    #[cfg(test)]
+    pub(crate) fn migrate_first(
+        &self,
+        count: usize,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<u32>, Failure> {
+        self.migrate_with(&MIGRATIONS[..count], now)
     }
 
     /// As [`migrate`](Lake::migrate), for the given list: a test's own.
@@ -112,6 +178,52 @@ impl Lake {
             }
         }
         Ok(done)
+    }
+
+    /// Where the lake's migration level stands against this image's.
+    ///
+    /// # Errors
+    ///
+    /// The failure of reading the migration record.
+    pub fn level(&self) -> Result<Level, Failure> {
+        self.level_in(MIGRATIONS)
+    }
+
+    fn level_in(&self, migrations: &[Migration]) -> Result<Level, Failure> {
+        let applied = self.applied_versions()?;
+        Ok(Level::of(&applied, migrations))
+    }
+
+    /// Opens the lake for a job other than `dp migrate`: guard 2 of 5.3.7. Only
+    /// `dp migrate` migrates, so a lake at another level than this image's is
+    /// refused, and a lake with no catalog is refused without making one.
+    ///
+    /// # Errors
+    ///
+    /// *Technical, fundamental* `LAKE_NOT_AT_IMAGE_LEVEL` (exit `2`) where the
+    /// lake is behind or ahead; otherwise as [`open`](Lake::open).
+    pub fn open_at_level(backend: &Backend, scratch: &Path) -> Result<Lake, Failure> {
+        if Level::no_catalog(backend) {
+            return Err(Level::Behind.refusal());
+        }
+        let lake = Lake::open(backend, scratch)?;
+        match lake.level()? {
+            Level::Current => Ok(lake),
+            other => Err(other.refusal()),
+        }
+    }
+
+    /// The lake's level, opened read-only and writing nothing: `dp migrate
+    /// --check`. A lake with no catalog is behind.
+    ///
+    /// # Errors
+    ///
+    /// As [`open`](Lake::open).
+    pub fn level_of(backend: &Backend) -> Result<Level, Failure> {
+        if Level::no_catalog(backend) {
+            return Ok(Level::Behind);
+        }
+        Lake::open_read_only(backend)?.level()
     }
 
     /// The versions recorded; none where `meta.migration` is not there yet.
@@ -328,6 +440,89 @@ mod tests {
             crate::error::exit_status(&report),
             crate::error::ExitStatus::Fundamental
         );
+    }
+
+    // Guard 2 (5.3.7 *How a job learns its image*): only `dp migrate` migrates.
+    fn refused(result: Result<Lake, Failure>) -> Report {
+        match result {
+            Err(Failure::Stop(report)) => *report,
+            Err(other) => panic!("expected a stop, got {other:?}"),
+            Ok(_) => panic!("the lake was opened"),
+        }
+    }
+
+    #[test]
+    fn a_lake_at_the_image_level_is_opened_by_a_job() {
+        let (lake, dir) = open("level-current");
+        lake.migrate(now()).unwrap();
+        drop(lake);
+        let backend = Backend::PlainFile(dir.join("lake.duckdb"));
+        let lake = Lake::open_at_level(&backend, &dir.join("tmp")).unwrap();
+        assert_eq!(lake.level().unwrap(), Level::Current);
+    }
+
+    #[test]
+    fn a_lake_behind_or_ahead_is_refused_as_fundamental_and_left_as_it_is() {
+        let (lake, dir) = open("level-behind");
+        lake.migrate_first(3, now()).unwrap();
+        drop(lake);
+        let backend = Backend::PlainFile(dir.join("lake.duckdb"));
+        let report = refused(Lake::open_at_level(&backend, &dir.join("tmp")));
+        assert_eq!(report.reason, "LAKE_NOT_AT_IMAGE_LEVEL");
+        assert_eq!(report.metadata["lake_level"], "behind");
+        assert_eq!(
+            crate::error::exit_status(&report),
+            crate::error::ExitStatus::Fundamental
+        );
+        // Not migrated by being opened.
+        let lake = Lake::open(&backend, &dir.join("tmp")).unwrap();
+        assert_eq!(lake.level().unwrap(), Level::Behind);
+        assert_eq!(lake.applied_versions().unwrap(), vec![1, 2, 3]);
+
+        lake.migrate(now()).unwrap();
+        lake.connection()
+            .execute_batch("INSERT INTO meta.migration VALUES (99, 'future', now())")
+            .unwrap();
+        drop(lake);
+        let report = refused(Lake::open_at_level(&backend, &dir.join("tmp")));
+        assert_eq!(report.metadata["lake_level"], "ahead");
+    }
+
+    #[test]
+    fn a_lake_with_no_migration_record_is_behind() {
+        let (lake, _dir) = open("level-empty");
+        assert_eq!(lake.level().unwrap(), Level::Behind);
+    }
+
+    #[test]
+    fn the_level_is_current_only_where_the_applied_are_exactly_the_images() {
+        let all: Vec<u32> = MIGRATIONS.iter().map(|m| m.version).collect();
+        assert_eq!(Level::of(&all, MIGRATIONS), Level::Current);
+        assert_eq!(Level::of(&[], MIGRATIONS), Level::Behind);
+        assert_eq!(Level::of(&[1, 2, 3, 5], MIGRATIONS), Level::Behind);
+        let mut newer = all.clone();
+        newer.push(6);
+        assert_eq!(Level::of(&newer, MIGRATIONS), Level::Ahead);
+        // Ahead wins where a lake is both missing one and holding another.
+        assert_eq!(Level::of(&[1, 2, 3, 4, 6], MIGRATIONS), Level::Ahead);
+    }
+
+    #[test]
+    fn a_job_opening_a_lake_with_no_catalog_makes_none() {
+        let dir = std::env::temp_dir().join(format!("dp-lake-nocatalog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let backend = Backend::DuckLake {
+            data_dir: dir.join("data"),
+        };
+        let report = refused(Lake::open_at_level(&backend, &dir.join("tmp")));
+        assert_eq!(report.metadata["lake_level"], "behind");
+        assert!(!dir.exists(), "no folder, no catalog and no spill");
+        assert_eq!(
+            Lake::level_of(&backend).unwrap(),
+            Level::Behind,
+            "and `--check` says behind"
+        );
+        assert!(!dir.exists());
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::error::{ErrorType, Report};
+use crate::guard::RunContext;
 
 /// A secret: its `Debug` and `Display` never print it, so it cannot reach a
 /// log by accident. It is never logged, nor written to bronze or the export
@@ -38,6 +39,71 @@ impl fmt::Display for Secret {
     }
 }
 
+/// The settings that name the lake and nothing else: the whole of what `dp
+/// migrate` reads (5.3.7, 5.4.1). It reads no secret setting, so a deploy's
+/// `migrate` and `smoke` hooks run as the deploy user, which needs none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LakeConfig {
+    /// `DP_DATA_DIR`: the environment's data folder.
+    pub data_dir: PathBuf,
+}
+
+impl LakeConfig {
+    /// Reads the settings from the process's environment.
+    ///
+    /// # Errors
+    ///
+    /// As [`from_lookup`](LakeConfig::from_lookup).
+    pub fn from_env() -> Result<LakeConfig, Box<Report>> {
+        LakeConfig::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Reads the settings through `lookup`.
+    ///
+    /// # Errors
+    ///
+    /// A *technical, fundamental* fatal, exit `2`, naming the variable, where
+    /// `DP_DATA_DIR` is missing or empty.
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<LakeConfig, Box<Report>> {
+        Ok(LakeConfig {
+            data_dir: PathBuf::from(required(&lookup, "DP_DATA_DIR")?),
+        })
+    }
+}
+
+/// A variable that must be set and not empty.
+fn required(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> Result<String, Box<Report>> {
+    lookup(name).filter(|v| !v.is_empty()).ok_or_else(|| {
+        fundamental(
+            "MISSING_SETTING",
+            "A deployment setting is missing; set it in the environment's .env.",
+            name,
+        )
+    })
+}
+
+impl RunContext {
+    /// What `dp-run` told the job about the run folder: `DP_STATE_FILE`,
+    /// `DP_RUN_DIR` and `DP_RUN_IMAGE` together, or none of them.
+    ///
+    /// # Errors
+    ///
+    /// A *technical, fundamental* fatal where `DP_STATE_FILE` is set and
+    /// another of the three is not.
+    pub fn from_lookup(
+        lookup: &impl Fn(&str) -> Option<String>,
+    ) -> Result<RunContext, Box<Report>> {
+        if lookup("DP_STATE_FILE").is_none_or(|v| v.is_empty()) {
+            return Ok(RunContext::Unmounted);
+        }
+        Ok(RunContext::Mounted {
+            state_file: PathBuf::from(required(lookup, "DP_STATE_FILE")?),
+            run_dir: PathBuf::from(required(lookup, "DP_RUN_DIR")?),
+            run_image: required(lookup, "DP_RUN_IMAGE")?,
+        })
+    }
+}
+
 /// The deployment settings of one environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -61,6 +127,13 @@ pub struct Config {
     pub adhoc_memory_limit: String,
     /// `DP_ADHOC_THREADS`: DuckDB's `threads` for an ad hoc query.
     pub adhoc_threads: u32,
+    /// `DP_STATE_FILE`, `DP_RUN_DIR` and `DP_RUN_IMAGE`: set by `dp-run`, which
+    /// overrides the `.env`; what guard 1 reads ([`crate::guard`]).
+    pub run: RunContext,
+    /// `DP_RESTARTED`: `1` where `dp-run` started this job again on the image
+    /// `current.env` named, after a `75` with the error `IMAGE_CHANGED`; `dp
+    /// daily` then makes one attempt. Unset or anything else: a first start.
+    pub restarted: bool,
 }
 
 /// A secret from the file at `path`, without its trailing newline. `what`
@@ -117,15 +190,7 @@ impl Config {
     /// required variable is missing or empty, `DP_ADHOC_THREADS` is not a
     /// positive whole number, or the secret file cannot be read or is empty.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Config, Box<Report>> {
-        let required = |name: &str| {
-            lookup(name).filter(|v| !v.is_empty()).ok_or_else(|| {
-                fundamental(
-                    "MISSING_SETTING",
-                    "A deployment setting is missing; set it in the environment's .env.",
-                    name,
-                )
-            })
-        };
+        let required = |name: &str| required(&lookup, name);
 
         let secret = read_secret(
             &required("DP_BLIZZARD_CLIENT_SECRET_FILE")?,
@@ -154,7 +219,7 @@ impl Config {
 
         Ok(Config {
             env: required("DP_ENV")?,
-            data_dir: PathBuf::from(required("DP_DATA_DIR")?),
+            data_dir: LakeConfig::from_lookup(&lookup)?.data_dir,
             blizzard_client_id: required("DP_BLIZZARD_CLIENT_ID")?,
             blizzard_client_secret: secret,
             bucket,
@@ -162,6 +227,8 @@ impl Config {
             lock_file: PathBuf::from(required("DP_LOCK_FILE")?),
             adhoc_memory_limit: required("DP_ADHOC_MEMORY_LIMIT")?,
             adhoc_threads,
+            run: RunContext::from_lookup(&lookup)?,
+            restarted: lookup("DP_RESTARTED").is_some_and(|v| v == "1"),
         })
     }
 }
@@ -283,6 +350,73 @@ mod tests {
         assert_eq!(report.reason, "MISSING_SETTING");
         assert_eq!(report.metadata["variable"], "DP_LOCK_FILE");
         assert_eq!(exit_status(&report), ExitStatus::Fundamental);
+    }
+
+    // 5.3.7 *How a job learns its image*: `dp-run` sets all three or none.
+    #[test]
+    fn the_run_folder_settings_come_together_or_not_at_all() {
+        let dir = temp_dir("run");
+        let mut v = vars(&secret_file(&dir));
+        assert_eq!(read(&v).unwrap().run, RunContext::Unmounted);
+
+        v.insert("DP_STATE_FILE".into(), String::new());
+        assert_eq!(read(&v).unwrap().run, RunContext::Unmounted);
+
+        v.insert("DP_STATE_FILE".into(), "/run/dp/state".into());
+        v.insert("DP_RUN_DIR".into(), "/run/dp".into());
+        v.insert("DP_RUN_IMAGE".into(), "registry/dp@sha256:1".into());
+        assert_eq!(
+            read(&v).unwrap().run,
+            RunContext::Mounted {
+                state_file: PathBuf::from("/run/dp/state"),
+                run_dir: PathBuf::from("/run/dp"),
+                run_image: "registry/dp@sha256:1".to_owned(),
+            }
+        );
+
+        for missing in ["DP_RUN_DIR", "DP_RUN_IMAGE"] {
+            let mut v = v.clone();
+            v.remove(missing);
+            let report = read(&v).unwrap_err();
+            assert_eq!(report.reason, "MISSING_SETTING", "{missing}");
+            assert_eq!(report.metadata["variable"], missing);
+            assert_eq!(exit_status(&report), ExitStatus::Fundamental);
+        }
+    }
+
+    // 5.3.7, 5.4.1: `dp migrate` reads no secret setting, so it needs none.
+    #[test]
+    fn the_lake_settings_need_the_data_folder_and_no_secret() {
+        let only = |name: &str| (name == "DP_DATA_DIR").then(|| "/srv/dp/test".to_owned());
+        assert_eq!(
+            LakeConfig::from_lookup(only).unwrap().data_dir,
+            PathBuf::from("/srv/dp/test")
+        );
+        // The full configuration, which reads the secret files, does not.
+        assert!(Config::from_lookup(only).is_err());
+        let missing = LakeConfig::from_lookup(|_| None).unwrap_err();
+        assert_eq!(missing.reason, "MISSING_SETTING");
+        assert_eq!(missing.metadata["variable"], "DP_DATA_DIR");
+        // And the data folder is the same one in both.
+        let dir = temp_dir("lake");
+        let v = vars(&secret_file(&dir));
+        assert_eq!(
+            LakeConfig::from_lookup(|name| v.get(name).cloned())
+                .unwrap()
+                .data_dir,
+            read(&v).unwrap().data_dir
+        );
+    }
+
+    #[test]
+    fn a_restart_is_marked_by_dp_restarted_being_1() {
+        let dir = temp_dir("restart");
+        let mut v = vars(&secret_file(&dir));
+        assert!(!read(&v).unwrap().restarted);
+        for (value, restarted) in [("1", true), ("0", false), ("", false), ("yes", false)] {
+            v.insert("DP_RESTARTED".into(), value.into());
+            assert_eq!(read(&v).unwrap().restarted, restarted, "{value:?}");
+        }
     }
 
     #[test]
