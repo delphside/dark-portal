@@ -254,7 +254,7 @@ runs() {
     TURPIN_IMAGE_DP=registry/dark-portal@sha256:hook dp_run migrate --check
     [ "$status" -eq 0 ]
     run_args | grep -qx -- 'registry/dark-portal@sha256:hook'
-    ! run_args | grep -q 'turpin-run\|/run/dp\|DP_RUN_DIR\|DP_STATE_FILE\|DP_RUN_IMAGE'
+run_args | grep -q 'turpin-run\|/run/dp\|DP_RUN_DIR\|DP_STATE_FILE\|DP_RUN_IMAGE' && return 1
     [ "$(run_args | tail -n 2 | tr '\n' ' ')" = "migrate --check " ]
 }
 
@@ -280,7 +280,7 @@ runs() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"DP_IMAGE is ignored"* ]]
     run_args | grep -qx -- 'registry/dark-portal@sha256:one'
-    ! run_args | grep -q 'dp:old'
+run_args | grep -q 'dp:old' && return 1
     echo "DP_IMAGE=dp:old" > "$DP_ENV_FILE"
     dp_run hourly
     [ "$status" -eq 0 ]
@@ -313,7 +313,7 @@ runs() {
     unset DP_BLIZZARD_CLIENT_SECRET_FILE
     DP_BUCKET=bucket dp_run migrate
     [ "$status" -eq 0 ]
-    ! run_args | grep -q 'secret\|access'
+run_args | grep -q 'secret\|access' && return 1
     for job in hourly collect items transform export daily probe; do
         dp_run "$job"
         [ "$status" -eq 2 ] || { echo "$job: $status"; return 1; }
@@ -397,4 +397,12 @@ runs() {
     dp_run collect
     [ "$status" -eq 1 ]
     [ "$(runs)" -eq 1 ]
+}
+
+@test "a TURPIN_IMAGE_DP in the .env is refused, since it would skip the state check" {
+    echo "TURPIN_IMAGE_DP=registry/dark-portal@sha256:env" > "$DP_ENV_FILE"
+    dp_run hourly
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"TURPIN_IMAGE_DP is set in"* ]]
+    [ ! -f "$FAKE_LOG" ]
 }
