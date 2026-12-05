@@ -491,7 +491,9 @@ mod tests {
             .unwrap()
             .migrate(chrono::Utc::now())
             .unwrap();
-        let lake = Lake::open_read_only(&backend).unwrap();
+        let lake = Lake::open_for_check(&backend)
+            .unwrap()
+            .expect("a catalog to read");
         let write = lake.execute("CREATE TABLE meta.written (x INTEGER);", "writing");
         assert!(write.is_err(), "a write on the read-only lake was accepted");
         assert!(lake.level().is_ok(), "and it still reads");

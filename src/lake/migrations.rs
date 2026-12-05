@@ -69,6 +69,10 @@ pub enum Level {
     Ahead,
 }
 
+const LEVEL_REASON: &str = "LAKE_NOT_AT_IMAGE_LEVEL";
+const LEVEL_MESSAGE: &str =
+    "The lake is not at the migration level of this image; only a deploy's migrate changes it.";
+
 impl Level {
     /// The level of a lake that has applied `applied`.
     fn of(applied: &[u32], migrations: &[Migration]) -> Level {
@@ -95,27 +99,23 @@ impl Level {
 
     /// The failure of a job that finds the lake at another level.
     pub(crate) fn refusal(self) -> Failure {
-        self.failure(ErrorType::TechnicalFundamental)
+        Failure::stop(ErrorType::TechnicalFundamental, LEVEL_REASON, LEVEL_MESSAGE)
+            .with_metadata("lake_level", self.words())
     }
 
     /// The answer *no* of `dp migrate --check`, a question answered (1.10 *What
-    /// a script's exit status means*): exit `1`, where a job's refusal is `2`.
-    pub(crate) fn answer(self) -> Failure {
-        self.failure(ErrorType::Business)
+    /// a script's exit status means*): not an error, logged as information,
+    /// exit `1`, where a job's refusal is a fatal `2`.
+    pub(crate) fn answer(self) -> Report {
+        Report::no(LEVEL_REASON, LEVEL_MESSAGE).with_metadata("lake_level", self.words())
     }
 
-    fn failure(self, error_type: ErrorType) -> Failure {
-        let words = match self {
+    fn words(self) -> &'static str {
+        match self {
             Level::Current => "current",
             Level::Behind => "behind",
             Level::Ahead => "ahead",
-        };
-        Failure::stop(
-            error_type,
-            "LAKE_NOT_AT_IMAGE_LEVEL",
-            "The lake is not at the migration level of this image; only a deploy's migrate changes it.",
-        )
-        .with_metadata("lake_level", words)
+        }
     }
 }
 
@@ -230,10 +230,19 @@ impl Lake {
     ///
     /// As [`open`](Lake::open).
     pub fn level_of(backend: &Backend) -> Result<Level, Failure> {
-        if Level::no_catalog(backend) {
-            return Ok(Level::Behind);
+        match Lake::open_for_check(backend)? {
+            None => Ok(Level::Behind),
+            Some(lake) => lake.level(),
         }
-        Lake::open_read_only(backend)?.level()
+    }
+
+    /// The lake `--check` reads: attached read-only, so that it can write
+    /// nothing; `None` where there is no catalog to read.
+    pub(crate) fn open_for_check(backend: &Backend) -> Result<Option<Lake>, Failure> {
+        if Level::no_catalog(backend) {
+            return Ok(None);
+        }
+        Lake::open_read_only(backend).map(Some)
     }
 
     /// The versions recorded; none where `meta.migration` is not there yet.

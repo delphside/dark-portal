@@ -157,7 +157,7 @@ pub(crate) fn run_with(
     if args.check {
         return match crate::lake::Lake::level_of(backend) {
             Ok(Level::Current) => Report::ok().with_metadata("lake_level", "current"),
-            Ok(other) => fatal(other.answer()),
+            Ok(other) => other.answer(),
             Err(failure) => fatal(failure),
         };
     }
@@ -169,7 +169,7 @@ pub(crate) fn run_with(
             "dp migrate needs --expect and --record, or --check.",
         );
     };
-    match migrate(data_dir, backend, expect, record, clock) {
+    match migrate(data_dir, backend, expect, record, clock, &|| {}) {
         Ok(report) => report,
         Err(report) => *report,
     }
@@ -181,6 +181,7 @@ fn migrate(
     expect: &Checksum,
     record: &Path,
     clock: &dyn Clock,
+    after_closing: &dyn Fn(),
 ) -> Result<Report, Box<Report>> {
     let stop = |failure: Failure| Box::new(fatal(failure));
     let catalog = backend.catalog_path();
@@ -221,6 +222,9 @@ fn migrate(
         // The lake is closed here, before the catalog is hashed and copied.
     };
 
+    // A test's place to change the catalog as the extension does, once the lake
+    // is closed and before the catalog is hashed.
+    after_closing();
     let after = checksum(&catalog).map_err(stop)?;
     state.state = MIGRATED.to_owned();
     // The record says what changed the catalog: with no migration applied but
