@@ -136,9 +136,9 @@ elapsed() {
     [ "$status" -eq 2 ]
 }
 
-@test "a unit that cannot be read for a while is waited through, not failed at once" {
+@test "a unit that cannot be read over ssh exits 2, as the header says" {
     unit 1 inactive "Fri 2026-12-04 12:35:00 UTC" 0
-    FAKE_SSH_FAIL=systemctl DP_POST_DEPLOY_WAIT=60 hook post-deploy
-    [ "$status" -eq 1 ]
-    [ "$(elapsed)" -ge 60 ]
+    FAKE_SSH_FAIL=systemctl hook post-deploy
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"could not be read"* ]]
 }

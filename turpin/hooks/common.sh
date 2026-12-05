@@ -13,6 +13,9 @@ hook_name=$(basename "$0")
 # What a hook reads in the record `dp migrate --record` writes: `applied`, the
 # migrations it applied (present only once it has finished, empty where none
 # was lacking), and `checksum`, the catalog's checksum after them.
+# The catalog, under the data folder (docs/5.4.2 *The lake*); one place for it.
+CATALOG_PATH='lake/catalog.sqlite'
+
 MIGRATION_APPLIED='.applied'
 MIGRATION_CHECKSUM='.checksum'
 
