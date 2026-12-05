@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Step 5 of a deploy: whether the host is clear for it (docs/5.3.7 *What each
+# hook does*). A gate.
+#
+# Exits:
+#   0   the VM-wide lock is free, no `dp-daily-<env>` container is running and,
+#       for rehearsal and production, the minute is inside the deploy window
+#   1   the lock file is missing or unreadable, `docker ps` fails or the
+#       environment's `.env` is missing: the message names the cause
+#   75  not yet: the lock is held, the daily runs, or the minute is outside
+#       the window
+#
+# It tests no hourly container: a polling `dp collect` holds no lock, and the
+# state check of a job makes it safe to deploy under. Another environment's
+# jobs only contend for the lock, which `save-state` waits for.
+
+set -euo pipefail
+# shellcheck source=common.sh
+. "$(dirname "$0")/common.sh"
+
+env_fault_status=1
+load_env
+need DP_LOCK_FILE
+if [[ ! -r "$DP_LOCK_FILE" ]]; then
+    die 1 "the lock file is missing or unreadable: $DP_LOCK_FILE"
+fi
+running=$(docker ps --format '{{.Names}}') || die 1 "docker could not list its containers"
+
+case "${TURPIN_ROLE:-}" in
+    rehearsal | production)
+        minute=$(date -u +%M)
+        minute=$((10#$minute))
+        start=$((10#$DP_DEPLOY_WINDOW_START))
+        end=$((10#$DP_DEPLOY_WINDOW_END))
+        if ((start > end)); then
+            inside=$((minute >= start || minute <= end))
+        else
+            inside=$((minute >= start && minute <= end))
+        fi
+        if ((!inside)); then
+            echo "$hook_name: not yet: minute $minute is outside the deploy window ($start to $end)" >&2
+            exit 75
+        fi
+        ;;
+esac
+
+exec 9< "$DP_LOCK_FILE"
+if ! flock -n 9; then
+    echo "$hook_name: not yet: the VM-wide lock is held" >&2
+    exit 75
+fi
+
+while IFS= read -r name; do
+    if [[ "$name" == "dp-daily-$TURPIN_ENV" ]]; then
+        echo "$hook_name: not yet: the daily run of $TURPIN_ENV is running" >&2
+        exit 75
+    fi
+done <<< "$running"

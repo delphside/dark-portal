@@ -1,6 +1,8 @@
 # Format, lint and test `dp` on both architectures it ships for
-# (docs/5.1.3 *Technology decisions*). The compiler is the one
-# `rust-toolchain.toml` pins, which rustup installs when `cargo` first runs.
+# (docs/5.1.3 *Technology decisions*), and shellcheck and test its scripts, the
+# deploy's hooks among them, with their bats suites (docs/5.3.7). The compiler
+# is the one `rust-toolchain.toml` pins, which rustup installs when `cargo` first
+# runs. A release gates on this workflow's two jobs, so the suites gate it.
 name: Rust
 
 on:
@@ -38,3 +40,12 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+      - name: Install bats, jq and shellcheck
+        run: sudo apt-get update && sudo apt-get install --yes bats jq shellcheck
+
+      - name: Shellcheck
+        run: shellcheck deploy/dp-run deploy/dp-adhoc turpin/hooks/*
+
+      - name: Bats
+        run: bats deploy/tests

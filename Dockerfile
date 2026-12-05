@@ -3,7 +3,8 @@
 # The one image `dp` ships in (docs/5.1.3 *Technology decisions*): the same
 # image in every environment, configured by that environment's `.env`
 # (docs/5.4.1). It builds on both architectures `dp` ships for, x86-64 and
-# ARM64, with `docker buildx build --platform`.
+# ARM64, with `docker buildx bake` of `docker-bake.hcl`, as Turpin's `build`
+# does.
 #
 # Base images are pinned by tag. Pin them by digest too once the release
 # process can read one: it is a seam of #11 (docs/5.1.3, the packaging row).
@@ -68,6 +69,13 @@ RUN apt-get update \
 COPY --from=builder /build/target/release/dp /usr/local/bin/dp
 COPY --from=builder /usr/local/bin/duckdb /usr/local/bin/duckdb
 COPY --from=builder /home/dp/.duckdb /home/dp/.duckdb
+
+# Turpin's payload (docs/5.3.7 *The profile*): the hooks, the host files' sources
+# and the profile's host keys, which `turpin build` assembles in
+# `.turpin-payload/` of the worktree and each deploy takes out of this image.
+# Without it a build by hand fails here, which is right: such an image has no
+# payload to deploy.
+COPY .turpin-payload /turpin
 
 ENV HOME=/home/dp
 USER 10001:10001
