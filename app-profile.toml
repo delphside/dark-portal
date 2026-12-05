@@ -86,6 +86,19 @@ non_shipping = [
 # The application's own scripts: a commit to `main` touching one is warned about.
 groups = ["deploy/", "turpin/hooks/", "sizing/"]
 
+[versions]
+# The subject of every commit starts with this stamp (CLAUDE.md); group 1 is the
+# app version and group 2 the rest of the subject.
+stamp = '^dp ([0-9]+\.[0-9]+\.[0-9]+): (.+)'
+# The stamp as the bump after a release writes it.
+stamp_form = "dp <X.Y.Z>: <subject>"
+
+[versions.app]
+# The first line of `file` matching `pattern` holds the app version (group 1);
+# `turpin build` and `turpin release` read it.
+file = "Cargo.toml"
+pattern = '^version\s*=\s*"([^"]+)"'
+
 [versions.bump]
 # A change is a version bump only when it touches `required` and optionally the
 # rest of `files`, and every changed line matches `line`.

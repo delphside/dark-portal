@@ -24,6 +24,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true
 
       - name: Install the pinned toolchain
         run: rustup toolchain install

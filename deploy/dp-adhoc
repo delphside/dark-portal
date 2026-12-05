@@ -114,6 +114,9 @@ fi
 if [[ -n "${DP_IMAGE:-}" ]] || grep -qs '^DP_IMAGE=' "$DP_ENV_FILE"; then
     echo "dp-adhoc: warning: DP_IMAGE is ignored: the image is the one the last deploy wrote to current.env; delete DP_IMAGE from $DP_ENV_FILE" >&2
 fi
+# The run folder's path repeats turpin/hooks/settings.sh's TURPIN_RUN_DIR default:
+# this script runs on the host from /usr/local/libexec, where the hooks' files
+# are not, so it cannot source it.
 run_folder="${TURPIN_RUN_DIR:-/var/lib/turpin-run}/dark-portal/$env_name"
 image=$(sed -n 's/^TURPIN_IMAGE_DP=\(.*\)$/\1/p' "$run_folder/current.env" 2> /dev/null | head -n 1 || true)
 if [[ -z "$image" ]]; then

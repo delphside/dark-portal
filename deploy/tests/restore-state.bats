@@ -151,6 +151,34 @@ untouched() {
     grep -qx -- "4242:4343 $dir/data/lake/catalog.sqlite.restoring" "$FAKE_CHOWN_LOG"
 }
 
+@test "a journal, a log or a shared-memory file a killed migration left beside the catalog goes with the old catalog" {
+    for beside in catalog.sqlite-journal catalog.sqlite-wal catalog.sqlite-shm; do
+        echo "hot" > "$dir/data/lake/$beside"
+    done
+    hook restore-state
+    [ "$status" -eq 0 ]
+    restored
+    [ -z "$(ls "$dir/data/lake" | grep -v '^catalog.sqlite$')" ]
+}
+
+@test "the same where the lake had no catalog" {
+    echo "no catalog" > "$TURPIN_DEPLOY_DIR/catalog.sha256"
+    rm "$TURPIN_DEPLOY_DIR/catalog.sqlite"
+    echo "hot" > "$dir/data/lake/catalog.sqlite-journal"
+    hook restore-state
+    [ "$status" -eq 0 ]
+    [ -z "$(ls "$dir/data/lake")" ]
+}
+
+@test "a rerun after a kill between the rename and the removal (case 3) removes them too" {
+    : > "$TURPIN_DEPLOY_DIR/restore-begun"
+    make_catalog "before the migration"
+    echo "hot" > "$dir/data/lake/catalog.sqlite-journal"
+    hook restore-state
+    [ "$status" -eq 0 ]
+    [ ! -e "$dir/data/lake/catalog.sqlite-journal" ]
+}
+
 @test "a copy a kill leaves half-made beside the catalog is never the catalog, and a rerun clears it" {
     echo partial > "$dir/data/lake/catalog.sqlite.restoring"
     hook restore-state

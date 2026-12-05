@@ -37,7 +37,7 @@ take_lock || die 1 "the VM-wide lock was not free within ${DP_LOCK_WAIT}s"
 # is no catalog.
 # shellcheck disable=SC2016 # the script is the container's, not this shell's
 copy_script='set -eu
-catalog=$1/lake/catalog.sqlite
+catalog=$1/'"$CATALOG_PATH"'
 for beside in "$catalog-journal" "$catalog-wal"; do
     if [ -e "$beside" ]; then
         echo "a rollback journal or a write-ahead log is beside the catalog: $beside" >&2

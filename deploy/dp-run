@@ -124,11 +124,19 @@ if [[ ! -f "$DP_LOCK_FILE" ]]; then
     die 2 "the lock file $DP_LOCK_FILE does not exist; make it as docs/5.3.2 says"
 fi
 
-# The image is the deploy's, never the `.env`'s (docs/5.3.7).
+# The image is the deploy's, never the `.env`'s (docs/5.3.7). The units load the
+# `.env` into the script's environment, so a TURPIN_IMAGE_DP in it would name the
+# image and skip the state check: refused.
+if grep -q '^TURPIN_IMAGE_DP=' "$DP_ENV_FILE"; then
+    die 2 "TURPIN_IMAGE_DP is set in $DP_ENV_FILE: it would skip the state check; delete it"
+fi
 if [[ -n "${DP_IMAGE:-}" ]] || grep -q '^DP_IMAGE=' "$DP_ENV_FILE"; then
     echo "dp-run: warning: DP_IMAGE is ignored: the image is the one the last deploy wrote to current.env; delete DP_IMAGE from $DP_ENV_FILE" >&2
 fi
 
+# The run folder's path repeats turpin/hooks/settings.sh's TURPIN_RUN_DIR default:
+# this script runs on the host from /usr/local/libexec, where the hooks' files
+# are not, so it cannot source it.
 run_folder="${TURPIN_RUN_DIR:-/var/lib/turpin-run}/dark-portal/$env_name"
 
 # current_image: the image `current.env` names, or nothing where there is no

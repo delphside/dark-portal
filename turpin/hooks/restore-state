@@ -56,10 +56,18 @@ put_back() {
     fi
     # shellcheck disable=SC2016 # the script is the container's, not this shell's
     local script='set -eu
-catalog=$1/lake/catalog.sqlite
+catalog=$1/'"$CATALOG_PATH"'
 rm -f "$catalog.restoring"
+# A journal or a log a killed migration left beside the catalog would be played
+# into the copy at the next open: it goes once the copy is in, or the catalog is
+# gone.
+sidecars() {
+    rm -f "$catalog-journal" "$catalog-wal" "$catalog-shm"
+    sync "$1/lake"
+}
 if [ "$5" = remove ]; then
     rm -f "$catalog"
+    sidecars "$1"
     exit 0
 fi
 cp "$2/catalog.sqlite" "$catalog.restoring"
@@ -67,7 +75,7 @@ chown "$3:$4" "$catalog.restoring"
 chmod 0600 "$catalog.restoring"
 sync "$catalog.restoring"
 mv -f "$catalog.restoring" "$catalog"
-sync "$1/lake"'
+sidecars "$1"'
     local uid=${DP_RUN_USER%%:*} gid=${DP_RUN_USER#*:}
     if ! in_image "$DP_DATA_DIR" "$deploy_dir:ro" -- "$script" \
         "$DP_DATA_DIR" "$deploy_dir" "$uid" "$gid" "$what"; then
@@ -123,7 +131,7 @@ case "$state" in
         fi
         # shellcheck disable=SC2016 # the script is the container's, not this shell's
         now=$(in_image "$DP_DATA_DIR:ro" -- 'set -eu
-catalog=$1/lake/catalog.sqlite
+catalog=$1/'"$CATALOG_PATH"'
 if [ -e "$catalog" ]; then
     sum=$(sha256sum "$catalog")
     echo "${sum%% *}"

@@ -57,7 +57,7 @@ adhoc() {
     [ "$status" -eq 0 ]
     grep -qx -- '--memory' "$FAKE_LOG"
     grep -qx -- '3g' "$FAKE_LOG"
-    ! grep -qx -- '2g' "$FAKE_LOG"
+grep -qx -- '2g' "$FAKE_LOG" && return 1
     grep -qx -- '--oom-score-adj' "$FAKE_LOG"
     grep -qx -- '1000' "$FAKE_LOG"
     grep -qx -- '--pids-limit' "$FAKE_LOG"
@@ -90,7 +90,7 @@ adhoc() {
     grep -qx -- "$DP_DATA_DIR/bronze:$DP_DATA_DIR/bronze:ro" "$FAKE_LOG"
     grep -qx -- "$DP_DATA_DIR/lake/adhoc:$DP_DATA_DIR/lake/adhoc:ro" "$FAKE_LOG"
     [ "$(grep -c ':ro$' "$FAKE_LOG")" -eq 3 ]
-    ! grep -q "lock" "$FAKE_LOG"
+grep -q "\.lock" "$FAKE_LOG" && return 1
     ! grep -q -- '--env-file' "$FAKE_LOG"
 }
 

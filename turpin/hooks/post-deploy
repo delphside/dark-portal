@@ -43,9 +43,9 @@ deployed_at=$(date -u -d "$deployed" +%s) || die 2 "the deploy time is not a tim
 unit="dp-hourly@$TURPIN_ENV.service"
 waited_from=$(date +%s)
 while :; do
-    shown=""
     shown=$(ssh -o BatchMode=yes "$host" systemctl show --timestamp=utc "$unit" \
-        --property=ActiveState --property=ExecMainStartTimestamp --property=ExecMainStatus) || true
+        --property=ActiveState --property=ExecMainStartTimestamp --property=ExecMainStatus) \
+        || die 2 "the unit $unit could not be read over ssh"
     active="" started="" exit_status=""
     while IFS='=' read -r key value; do
         case "$key" in
