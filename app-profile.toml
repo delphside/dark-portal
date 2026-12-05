@@ -115,7 +115,7 @@ releases = "dark-portal/releases"
 images = ["dp"]
 payload_image = "dp"
 login = "docker-config"
-fallback = "There is no earlier deploy to go back to. A host set up by hand puts a working install back by docs/5.3.3's Putting a host back by hand; any other host runs `systemctl disable --now dp-{hourly,daily,probe}@ENV.timer` if its jobs fail, then fixes forward with a new deploy. Bronze is untouched."
+fallback = "There is no earlier deploy to go back to. No job runs until a deploy succeeds. Fix the cause and deploy a fixing release with turpin deploy; do not write current.env or state by hand. See docs/5.3.3, After a failed first deploy. Bronze is untouched."
 
 [turpin.build]
 # The builder uses the non-production VM's own identity.

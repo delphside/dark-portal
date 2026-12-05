@@ -128,7 +128,7 @@ copy_dir="$DP_DATA_DIR/lake/adhoc"
 copy="$copy_dir/catalog.sqlite"
 bronze="$DP_DATA_DIR/bronze"
 if [[ ! -f "$copy" ]]; then
-    die 2 "there is no copy of the lake's catalog yet: $copy does not exist; dp hourly makes it after its first commit"
+    die 2 "there is no copy of the lake's catalog yet: $copy does not exist; a deploy's dp migrate makes it, and dp hourly or dp daily makes it again"
 fi
 if [[ ! -d "$lake_data" ]]; then
     die 2 "the lake's data folder is not there: $lake_data does not exist"

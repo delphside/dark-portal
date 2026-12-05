@@ -34,11 +34,11 @@ print(eval(sys.argv[2]))' "$root/app-profile.toml" "$1"
     [ "$(profile 'p["turpin"]["release"]["copy_on"]')" != "$(profile 'p["turpin"]["build"]["on"]')" ]
 }
 
-@test "the fallback names 5.3.2's Install the units and the timers to disable" {
+@test "the fallback says no job runs until a deploy succeeds, and points at 5.3.3's After a failed first deploy" {
     fallback=$(profile 'p["turpin"]["fallback"]')
     [[ "$fallback" == *"There is no earlier deploy to go back to."* ]]
-    [[ "$fallback" == *"Install the units"* ]]
-    [[ "$fallback" == *"systemctl disable --now dp-{hourly,daily,probe}@ENV.timer"* ]]
+    [[ "$fallback" == *"No job runs until a deploy succeeds"* ]]
+    [[ "$fallback" == *"After a failed first deploy"* ]]
     [[ "$fallback" == *"Bronze is untouched."* ]]
 }
 
