@@ -206,6 +206,16 @@ untouched() {
     [ -f "$TURPIN_DEPLOY_DIR/restore-done" ]
 }
 
+@test "a lake folder never made, before a first deploy, restores as no catalog and exits 0" {
+    echo "no catalog" > "$TURPIN_DEPLOY_DIR/catalog.sha256"
+    rm "$TURPIN_DEPLOY_DIR/catalog.sqlite"
+    rm -rf "$dir/data/lake"
+    hook restore-state
+    [ "$status" -eq 0 ]
+    [ ! -e "$dir/data/lake" ]
+    [ -f "$TURPIN_DEPLOY_DIR/restore-done" ]
+}
+
 @test "records restore-begun before it changes anything: a restore that fails midway has it" {
     FAKE_CONTAINER_STATUS=1 hook restore-state
     [ "$status" -eq 2 ]
