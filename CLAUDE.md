@@ -24,6 +24,5 @@
 
 ## Changes
 
-- Until Claude sets a commit stamp in the first release's work package (#15)
-  and replaces this line, commit subjects carry none: this sets aside the
-  programme's stamp rule.
+- Every subject starts with this application's stamp, `dp X.Y.Z:`, the app
+  version in `Cargo.toml`, and a space.
