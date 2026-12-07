@@ -19,6 +19,7 @@ programme-wide numbering
 | [5.2.1 Collection](5.2.1-collection.md) | fetching snapshots and item data into bronze |
 | [5.2.2 Listing lifecycle and events](5.2.2-listing-lifecycle-and-events.md) | turning snapshots into events |
 | [5.2.3 Consumable profiles](5.2.3-consumable-profiles.md) | what a commodity's profile shows |
+| [5.2.4 Opportunity screen](5.2.4-opportunity-screen.md) | commodities below their usual price, and listings below the vendor price |
 
 ## 5.3 Development and operation
 
