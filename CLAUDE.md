@@ -8,9 +8,9 @@
   (`delphside/programme`), pinned at a commit of this repository's choosing.
   `.claude/skills` and `.claude/agents` link into it. Run
   `git submodule update --init` after a clone or a pull that moves the pin.
-- **The `docs/1.x` and `scripts/` paths in the imported rules are read in
-  `programme/`.** The pinned `programme/` is read-only: never change it from
-  here.
+- **The `docs/1.x`, `docs/templates/` and `scripts/` paths and the root README
+  in the imported rules are read in `programme/`.** The pinned `programme/` is
+  read-only: never change it from here.
 - **Records are in the live checkout.**
   - `records/` and `applications/` paths are read and changed in the programme
     repository's live checkout, never in the pinned submodule.
@@ -21,9 +21,7 @@
 
 ## The session on the web
 
-- The application's own notes issue, where a web session leaves its note for
-  the local session when no issue concerns the work, is #49 *Notes for the
-  local session*.
+- The application's own notes issue is #49 *Notes for the local session*.
 
 ## Changes
 
