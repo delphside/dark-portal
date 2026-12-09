@@ -29,7 +29,8 @@ COPY examples ./examples
 # DuckDB crate, into the home the runtime user will have. `dp` itself never
 # installs one: autoinstall stays off.
 ENV HOME=/home/dp
-RUN cargo build --release --locked --bin dp --example install_extensions \
+RUN mkdir -p /home/dp \
+    && cargo build --release --locked --bin dp --example install_extensions \
     && ./target/release/examples/install_extensions \
     && chmod -R a+rX /home/dp/.duckdb
 
