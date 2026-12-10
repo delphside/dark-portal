@@ -5,6 +5,8 @@
 # attached READ_ONLY against the copy, a runaway query stopped while the hourly
 # job carries on) is E5's.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
     dir=$BATS_TEST_TMPDIR
     mkdir -p "$dir/bin" "$dir/data/lake/data" "$dir/data/lake/adhoc" "$dir/data/bronze" "$dir/data/state/duckdb-tmp"
@@ -50,7 +52,7 @@ adhoc() {
     [ "$status" -eq 0 ]
     grep -qx -- '--memory' "$FAKE_LOG"
     grep -qx -- '3g' "$FAKE_LOG"
-    ! grep -qx -- '2g' "$FAKE_LOG"
+    run ! grep -qx -- '2g' "$FAKE_LOG"
     grep -qx -- '--oom-score-adj' "$FAKE_LOG"
     grep -qx -- '1000' "$FAKE_LOG"
     grep -qx -- '--pids-limit' "$FAKE_LOG"
@@ -68,10 +70,11 @@ adhoc() {
 @test "DuckDB's own limits are set from the settings, locked, and external access is off after the attach" {
     adhoc
     [ "$status" -eq 0 ]
-    ! grep -qx -- '-safe' "$FAKE_LOG"
+    run ! grep -qx -- '-safe' "$FAKE_LOG"
     spill=$(grep -o "$DP_DATA_DIR/state/duckdb-tmp/adhoc-[A-Za-z0-9]*" "$FAKE_LOG" | head -n 1)
     grep -qxF "SET allowed_directories = ['$DP_DATA_DIR/lake/data/', '$DP_DATA_DIR/bronze/', '$DP_DATA_DIR/lake/adhoc/', '$spill/']" "$FAKE_LOG"
-    [ "$(grep -n "^USE lake$" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "enable_external_access" "$FAKE_LOG" | cut -d: -f1)" ]
+    [ "$(grep -n "^USE lake$" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "^SET allowed_directories" "$FAKE_LOG" | cut -d: -f1)" ]
+    [ "$(grep -n "^SET allowed_directories" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "enable_external_access" "$FAKE_LOG" | cut -d: -f1)" ]
     [ "$(tail -n 3 "$FAKE_LOG" | head -n 1)" = "SET enable_external_access = false" ]
     grep -qx "SET memory_limit = '4GB'" "$FAKE_LOG"
     grep -qx "SET threads = 2" "$FAKE_LOG"
@@ -87,8 +90,8 @@ adhoc() {
     grep -qx -- "$DP_DATA_DIR/bronze:$DP_DATA_DIR/bronze:ro" "$FAKE_LOG"
     grep -qx -- "$DP_DATA_DIR/lake/adhoc:$DP_DATA_DIR/lake/adhoc:ro" "$FAKE_LOG"
     [ "$(grep -c ':ro$' "$FAKE_LOG")" -eq 3 ]
-    ! grep -q "lock" "$FAKE_LOG"
-    ! grep -q -- '--env-file' "$FAKE_LOG"
+    run ! grep -q "dp\.lock\|DP_LOCK_FILE" "$FAKE_LOG"
+    run ! grep -q -- '--env-file' "$FAKE_LOG"
 }
 
 @test "the container is hardened: no capabilities, no new privileges, a read-only root, no network" {
