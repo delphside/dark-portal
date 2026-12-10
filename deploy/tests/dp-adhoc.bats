@@ -65,10 +65,14 @@ adhoc() {
     grep -qx -- '1000:1000' "$FAKE_LOG"
 }
 
-@test "DuckDB's own limits are set from the settings, locked, and the shell is safe" {
+@test "DuckDB's own limits are set from the settings, locked, and external access is off after the attach" {
     adhoc
     [ "$status" -eq 0 ]
-    grep -qx -- '-safe' "$FAKE_LOG"
+    ! grep -qx -- '-safe' "$FAKE_LOG"
+    spill=$(grep -o "$DP_DATA_DIR/state/duckdb-tmp/adhoc-[A-Za-z0-9]*" "$FAKE_LOG" | head -n 1)
+    grep -qxF "SET allowed_directories = ['$DP_DATA_DIR/lake/data/', '$DP_DATA_DIR/bronze/', '$DP_DATA_DIR/lake/adhoc/', '$spill/']" "$FAKE_LOG"
+    [ "$(grep -n "^USE lake$" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "enable_external_access" "$FAKE_LOG" | cut -d: -f1)" ]
+    [ "$(tail -n 3 "$FAKE_LOG" | head -n 1)" = "SET enable_external_access = false" ]
     grep -qx "SET memory_limit = '4GB'" "$FAKE_LOG"
     grep -qx "SET threads = 2" "$FAKE_LOG"
     [ "$(tail -n 1 "$FAKE_LOG")" = "SET lock_configuration = true" ]
