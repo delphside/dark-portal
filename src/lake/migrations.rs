@@ -54,6 +54,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "day-closed",
         sql: include_str!("../../sql/migrations/005-day-closed.sql"),
     },
+    Migration {
+        version: 6,
+        name: "rehearsal-probe",
+        sql: include_str!("../../sql/migrations/006-rehearsal-probe.sql"),
+    },
 ];
 
 /// How the lake's migration level stands against the image's: the migrations
