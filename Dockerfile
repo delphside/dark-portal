@@ -2,9 +2,9 @@
 #
 # The one image `dp` ships in (docs/5.1.3 *Technology decisions*): the same
 # image in every environment, configured by that environment's `.env`
-# (docs/5.4.1). It builds on both architectures `dp` ships for, x86-64 and
-# ARM64, with `docker buildx bake` of `docker-bake.hcl`, as Turpin's `build`
-# does.
+# (docs/5.4.1). It builds for ARM64, the architecture `dp` ships for, with
+# `docker buildx bake` of `docker-bake.hcl`, as Turpin's `build` does. The
+# x86-64 DuckDB shell stays pinned for a native x86-64 build.
 #
 # Base images are pinned by tag. Pin them by digest too once the release
 # process can read one: it is a seam of #11 (docs/5.1.3, the packaging row).
