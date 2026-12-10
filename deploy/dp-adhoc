@@ -21,8 +21,13 @@
 # DP_ADHOC_THREADS, a low CPU weight so the jobs win, no network and no
 # capabilities. Inside, DuckDB's `memory_limit` and `threads` come from
 # DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS, so it spills before the hard cap.
-# `SET` cannot change them (`lock_configuration`), and the shell runs with
-# `-safe`, so `.shell` and `.open` cannot undo them.
+# `SET` cannot change them (`lock_configuration`). Once the lake is attached,
+# DuckDB's external access is turned off, so a query reads and writes only the
+# lake's data, bronze, the copy's folder and the spill folder, and can attach
+# nothing and load no extension (`allowed_directories`,
+# `enable_external_access`). The shell's `.shell` still runs, inside the
+# container's bounds. (`-safe` would refuse the extensions the lake needs: the
+# owner's decision of 2026-12-10.)
 #
 # The one thing the session writes is its spill folder, `adhoc-XXXXXX` under
 # the data folder's `state/duckdb-tmp/` (where the jobs' spill folders are),
@@ -172,13 +177,10 @@ else
     docker_args+=(--interactive)
 fi
 
-# The session's start-up, run before it reads anything. The configuration is
-# locked last, so the limits stay.
+# The session's start-up, run before it reads anything. External access is
+# turned off after the attach, and the configuration locked last, so the
+# limits stay.
 duckdb_args=(
-    # E5: if -safe refuses the ATTACH or the Parquet reads, the owner decides
-    # whether the next line goes; the container's caps then protect alone
-    # (docs/5.3.2).
-    -safe
     -cmd "SET autoinstall_known_extensions = false"
     -cmd "SET autoload_known_extensions = false"
     -cmd "LOAD ducklake"
@@ -188,6 +190,8 @@ duckdb_args=(
     -cmd "SET temp_directory = '$spill'"
     -cmd "ATTACH 'ducklake:sqlite:$copy' AS lake (DATA_PATH '$lake_data/', READ_ONLY)"
     -cmd "USE lake"
+    -cmd "SET allowed_directories = ['$lake_data/', '$bronze/', '$copy_dir/', '$spill/']"
+    -cmd "SET enable_external_access = false"
     -cmd "SET lock_configuration = true"
 )
 
