@@ -105,9 +105,9 @@ deploy/dp-adhoc|/usr/local/libexec/dp/{env}/dp-adhoc|0755|False"
     done
 }
 
-@test "the build is the default build hook: the target dp of docker-bake.hcl, for both architectures" {
+@test "the build is the default build hook: the target dp of docker-bake.hcl, for arm64 only" {
     grep -q '^target "dp" {' "$root/docker-bake.hcl"
-    grep -q 'platforms *= *\["linux/amd64", *"linux/arm64"\]' "$root/docker-bake.hcl"
+    grep -q 'platforms *= *\["linux/arm64"\]' "$root/docker-bake.hcl"
 }
 
 @test "the Dockerfile copies the payload to /turpin/ and the build context lets it in" {
