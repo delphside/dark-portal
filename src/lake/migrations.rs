@@ -592,3 +592,4 @@ mod tests {
         }
     }
 }
+// THROWAWAY candidate C for #15's T7 and T8: no new migration
