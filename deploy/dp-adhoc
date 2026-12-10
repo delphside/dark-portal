@@ -22,12 +22,14 @@
 # capabilities. Inside, DuckDB's `memory_limit` and `threads` come from
 # DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS, so it spills before the hard cap.
 # `SET` cannot change them (`lock_configuration`). Once the lake is attached,
-# DuckDB's external access is turned off, so a query reads and writes only the
-# lake's data, bronze, the copy's folder and the spill folder, and can attach
-# nothing and load no extension (`allowed_directories`,
-# `enable_external_access`). The shell's `.shell` still runs, inside the
-# container's bounds. (`-safe` would refuse the extensions the lake needs: the
-# owner's decision of 2026-12-10.)
+# DuckDB's external access is turned off, so a query reads only the lake's
+# data, bronze, the copy's folder and the spill folder, writes only the spill
+# folder and loads no new extension (`allowed_directories`,
+# `enable_external_access`); it can still attach an in-memory database or a
+# file in those folders. These are a first line only: `.open` starts a fresh
+# database without them and `.shell` runs outside DuckDB, so the container's
+# bounds are the ones that hold (the owner's decisions of 2026-12-10). `-safe`
+# would refuse the extensions the lake needs.
 #
 # The one thing the session writes is its spill folder, `adhoc-XXXXXX` under
 # the data folder's `state/duckdb-tmp/` (where the jobs' spill folders are),
