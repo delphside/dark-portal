@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Step 9 of a deploy: the new image starts and the lake is at its migration
+# level (docs/5.3.7 *What each hook does*). A gate.
+#
+# It runs `dp-run migrate --check` through the `dp-run` of the deploy's payload,
+# on the image TURPIN_IMAGE_DP names. `dp migrate --check` writes nothing and
+# takes no lock.
+#
+# Exits: 0 where `dp-run migrate --check` exits 0; any other status is its own
+# and refuses the deploy; 2 where a setting or variable is missing.
+
+set -euo pipefail
+# shellcheck source=common.sh
+. "$(dirname "$0")/common.sh"
+
+the_deploy
+load_env
+
+status=0
+dp_run migrate --check || status=$?
+exit "$status"

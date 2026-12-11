@@ -7,6 +7,7 @@ use crate::bound;
 use crate::collect::{self, Clock, Endpoints, SystemClock};
 use crate::config::Config;
 use crate::error::Report;
+use crate::migrate::{self, MigrateArgs};
 use crate::{daily, export, hourly, items, probe, transform};
 
 /// The exit statuses, for `--help` (1.10, *What a script's exit status
@@ -30,7 +31,7 @@ pub struct Cli {
 }
 
 /// The jobs `dp` runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum Command {
     /// The hourly run: collect, items, transform and export, in that order.
     Hourly,
@@ -48,11 +49,15 @@ pub enum Command {
     /// Once a day, ask Blizzard when the snapshot was last refreshed and warn
     /// where it is refreshed more often than hourly.
     Probe,
+    /// Migrate the lake, or check that it is at this image's migration level:
+    /// the deploy's `migrate` and `smoke` hooks run it, and no other command
+    /// migrates.
+    Migrate(MigrateArgs),
 }
 
 impl Command {
     /// The name the command is typed as.
-    pub fn name(self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Command::Hourly => "hourly",
             Command::Collect => "collect",
@@ -61,6 +66,7 @@ impl Command {
             Command::Export => "export",
             Command::Daily => "daily",
             Command::Probe => "probe",
+            Command::Migrate(_) => "migrate",
         }
     }
 }
@@ -78,8 +84,13 @@ fn run_timed(command: Command, clock: &dyn Clock) -> Report {
 }
 
 fn run_with_settings(command: Command) -> Report {
+    // `dp migrate` reads no secret setting: it does not read `Config`.
+    if let Command::Migrate(args) = &command {
+        return migrate::run(args, &SystemClock);
+    }
     match Config::from_env() {
         Ok(config) => match command {
+            Command::Migrate(_) => unreachable!("handled above"),
             Command::Hourly => hourly::run(&config, &SystemClock),
             Command::Collect => collect::run(&config, &SystemClock, Endpoints::blizzard()),
             Command::Items => items::run(&config, &SystemClock, Endpoints::blizzard()),
@@ -133,6 +144,9 @@ mod tests {
         if std::env::var_os("DP_DATA_DIR").is_some() {
             return;
         }
+        let check = Cli::try_parse_from(["dp", "migrate", "--check"])
+            .unwrap()
+            .command;
         for command in [
             Command::Hourly,
             Command::Collect,
@@ -141,20 +155,37 @@ mod tests {
             Command::Export,
             Command::Daily,
             Command::Probe,
+            check,
         ] {
+            let name = command.name();
             let report = run(command);
             assert!(
                 report.metadata.contains_key("total_seconds"),
-                "{}: every job's report has its total time",
-                command.name()
+                "{name}: every job's report has its total time",
             );
-            assert_eq!(report.reason, "MISSING_SETTING", "{}", command.name());
-            assert_eq!(
-                exit_status(&report),
-                ExitStatus::Fundamental,
-                "{}",
-                command.name()
-            );
+            assert_eq!(report.reason, "MISSING_SETTING", "{name}");
+            assert_eq!(exit_status(&report), ExitStatus::Fundamental, "{name}");
         }
+    }
+
+    // 5.3.7 *What each hook does*: `--expect SUM --record FILE`, or `--check`.
+    #[test]
+    fn migrate_takes_expect_and_record_together_or_check_alone() {
+        let sum = "no catalog";
+        let parse = |args: &[&str]| {
+            let mut all = vec!["dp", "migrate"];
+            all.extend_from_slice(args);
+            Cli::try_parse_from(all)
+        };
+        assert!(parse(&["--expect", sum, "--record", "/x/migrate.json"]).is_ok());
+        assert!(parse(&["--check"]).is_ok());
+        // Neither, or half of the pair, or both kinds: a usage error.
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--expect", sum]).is_err());
+        assert!(parse(&["--record", "/x/migrate.json"]).is_err());
+        assert!(parse(&["--check", "--expect", sum, "--record", "/x"]).is_err());
+        assert!(parse(&["--check", "--record", "/x"]).is_err());
+        // A SUM that is neither `no catalog` nor a checksum is refused.
+        assert!(parse(&["--expect", "nonsense", "--record", "/x"]).is_err());
     }
 }

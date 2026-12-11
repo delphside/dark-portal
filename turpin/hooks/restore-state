@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Undoes a failed deploy's change to the lake, or a rollback's: puts back the
+# catalog `save-state` copied for TURPIN_DEPLOY, the deploy being undone
+# (docs/5.3.7 *What each hook does* and *The exits of `restore-state`*).
+#
+# `restore-begun`, a file in the deploy's folder, is recorded before the hook
+# changes anything, and `restore-done` after. The copy goes back by a copy to a
+# temporary file and a rename over the catalog (for `no catalog`, by removing the
+# catalog), so a kill leaves a whole catalog. Before it puts a copy back it
+# checks it against `save-state`'s checksum.
+#
+# It tells a restore after a failed deploy from a rollback by the run folder's
+# `state`: `changing: rollback STEP` is a rollback. Cases 1 and 2 are checked
+# without the lock; then the hook takes the VM-wide lock, waiting the lock wait,
+# and under it the first of cases 3 to 7 that matches applies:
+#   1. the deploy has no complete copy: exit 0, nothing changed
+#   2. `restore-done` is recorded: exit 0
+#   3. `restore-begun` is recorded: copy again, record done, exit 0 (2 where the
+#      copy fails)
+#   4. `migrate.json` records that no migration was applied: leave the catalog,
+#      record done, exit 0
+#   5. the state is `changing: deploy STEP` or `failed: the restore did not
+#      complete`: put the copy back, exit 0
+#   6. in a rollback, the catalog's checksum is the one `migrate.json` records
+#      after migrating, so no job has committed since: put the copy back, exit 0
+#   7. in a rollback otherwise (a job committed after a migration): exit 1,
+#      nothing changed
+#
+# Exits:
+#   0   restored, or nothing to restore
+#   1   the lock wait ran out before `restore-begun` was recorded, or case 7
+#   2   the lock wait ran out after it, a partial restore, a failed copy, a copy
+#       that fails `save-state`'s checksum, or a setting or state it cannot read
+
+set -euo pipefail
+# shellcheck source=common.sh
+. "$(dirname "$0")/common.sh"
+
+the_deploy
+load_env
+need DP_DATA_DIR DP_RUN_USER TURPIN_APP
+deploy_dir=$TURPIN_DEPLOY_DIR
+begun="$deploy_dir/restore-begun"
+done_file="$deploy_dir/restore-done"
+
+# put_back: records `restore-begun`, checks the copy and puts it back, then
+# records `restore-done`. Returns 2 where it cannot.
+put_back() {
+    : > "$begun" || return 2
+    local what=copy
+    if [[ "$(< "$deploy_dir/catalog.sha256")" == "no catalog" ]]; then
+        what=remove
+    elif ! (cd "$deploy_dir" && sha256sum --check --status catalog.sha256); then
+        echo "$hook_name: the copy fails the checksum save-state recorded" >&2
+        return 2
+    fi
+    # shellcheck disable=SC2016 # the script is the container's, not this shell's
+    local script='set -eu
+catalog=$1/'"$CATALOG_PATH"'
+rm -f "$catalog.restoring"
+# A journal or a log a killed migration left beside the catalog would be played
+# into the copy at the next open: it goes once the copy is in, or the catalog is
+# gone.
+sidecars() {
+    rm -f "$catalog-journal" "$catalog-wal" "$catalog-shm"
+    [ ! -d "$1/lake" ] || sync "$1/lake"
+}
+if [ "$5" = remove ]; then
+    rm -f "$catalog"
+    sidecars "$1"
+    exit 0
+fi
+cp "$2/catalog.sqlite" "$catalog.restoring"
+chown "$3:$4" "$catalog.restoring"
+chmod 0600 "$catalog.restoring"
+sync "$catalog.restoring"
+mv -f "$catalog.restoring" "$catalog"
+sidecars "$1"'
+    local uid=${DP_RUN_USER%%:*} gid=${DP_RUN_USER#*:}
+    if ! in_image "$DP_DATA_DIR" "$deploy_dir:ro" -- "$script" \
+        "$DP_DATA_DIR" "$deploy_dir" "$uid" "$gid" "$what"; then
+        echo "$hook_name: the copy could not be put back" >&2
+        return 2
+    fi
+    : > "$done_file" || return 2
+}
+
+# Cases 1 and 2.
+if [[ ! -f "$deploy_dir/catalog.complete" ]]; then
+    echo "$hook_name: deploy $TURPIN_DEPLOY has no complete copy: nothing changed" >&2
+    exit 0
+fi
+if [[ -e "$done_file" ]]; then
+    exit 0
+fi
+
+if ! take_lock; then
+    if [[ -e "$begun" ]]; then
+        die 2 "the VM-wide lock was not free within ${DP_LOCK_WAIT}s, and the restore had begun"
+    fi
+    die 1 "the VM-wide lock was not free within ${DP_LOCK_WAIT}s"
+fi
+
+# Case 3.
+if [[ -e "$begun" ]]; then
+    put_back || exit 2
+    exit 0
+fi
+
+# Case 4.
+if [[ -f "$deploy_dir/migrate.json" ]] \
+    && jq -e "$MIGRATION_APPLIED == []" "$deploy_dir/migrate.json" > /dev/null 2>&1; then
+    : > "$done_file" || exit 2
+    exit 0
+fi
+
+state_file="$TURPIN_RUN_DIR/$TURPIN_APP/$TURPIN_ENV/state"
+if [[ ! -r "$state_file" ]]; then
+    die 2 "the run folder's state cannot be read: $state_file"
+fi
+state=$(< "$state_file")
+case "$state" in
+    # Case 5.
+    "changing: deploy"* | "failed: the restore did not complete"*)
+        put_back || exit 2
+        ;;
+    "changing: rollback"*)
+        after=""
+        if [[ -f "$deploy_dir/migrate.json" ]]; then
+            after=$(jq -r "$MIGRATION_CHECKSUM // empty" "$deploy_dir/migrate.json" 2> /dev/null || true)
+        fi
+        # shellcheck disable=SC2016 # the script is the container's, not this shell's
+        now=$(in_image "$DP_DATA_DIR:ro" -- 'set -eu
+catalog=$1/'"$CATALOG_PATH"'
+if [ -e "$catalog" ]; then
+    sum=$(sha256sum "$catalog")
+    echo "${sum%% *}"
+else
+    echo "no catalog"
+fi' "$DP_DATA_DIR") || die 2 "the catalog's checksum could not be read"
+        if [[ -n "$after" && "$now" == "$after" ]]; then
+            # Case 6.
+            put_back || exit 2
+        else
+            # Case 7.
+            echo "$hook_name: a job committed after a migration: the catalog is left as it is" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        die 2 "the run folder's state is not one a restore follows: $state"
+        ;;
+esac

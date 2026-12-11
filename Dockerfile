@@ -2,8 +2,9 @@
 #
 # The one image `dp` ships in (docs/5.1.3 *Technology decisions*): the same
 # image in every environment, configured by that environment's `.env`
-# (docs/5.4.1). It builds on both architectures `dp` ships for, x86-64 and
-# ARM64, with `docker buildx build --platform`.
+# (docs/5.4.1). It builds for ARM64, the architecture `dp` ships for, with
+# `docker buildx bake` of `docker-bake.hcl`, as Turpin's `build` does. The
+# x86-64 DuckDB shell stays pinned for a native x86-64 build.
 #
 # Base images are pinned by tag. Pin them by digest too once the release
 # process can read one: it is a seam of #11 (docs/5.1.3, the packaging row).
@@ -28,7 +29,8 @@ COPY examples ./examples
 # DuckDB crate, into the home the runtime user will have. `dp` itself never
 # installs one: autoinstall stays off.
 ENV HOME=/home/dp
-RUN cargo build --release --locked --bin dp --example install_extensions \
+RUN mkdir -p /home/dp \
+    && cargo build --release --locked --bin dp --example install_extensions \
     && ./target/release/examples/install_extensions \
     && chmod -R a+rX /home/dp/.duckdb
 
@@ -68,6 +70,13 @@ RUN apt-get update \
 COPY --from=builder /build/target/release/dp /usr/local/bin/dp
 COPY --from=builder /usr/local/bin/duckdb /usr/local/bin/duckdb
 COPY --from=builder /home/dp/.duckdb /home/dp/.duckdb
+
+# Turpin's payload (docs/5.3.7 *The profile*): the hooks, the host files' sources
+# and the profile's host keys, which `turpin build` assembles in
+# `.turpin-payload/` of the worktree and each deploy takes out of this image.
+# Without it a build by hand fails here, which is right: such an image has no
+# payload to deploy.
+COPY .turpin-payload /turpin
 
 ENV HOME=/home/dp
 USER 10001:10001

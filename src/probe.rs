@@ -416,6 +416,23 @@ mod tests {
         assert!(!w.config.data_dir.join("state/blizzard-token.json").exists());
     }
 
+    // 5.3.7: `dp probe` writes nothing a deploy changes, so it runs neither guard,
+    // whatever the state and the image, and on a lake at any level.
+    #[test]
+    fn the_probe_runs_neither_guard() {
+        for (what, run_context, _, _) in
+            crate::guard::fixture::refusals(&std::env::temp_dir().join("dp-probe-guards"))
+        {
+            let (mut w, stub) = world("no-guards");
+            mount(&stub, modified("2026-11-20T12:01:10Z"));
+            w.config.run = run_context;
+            let clock = FakeClock::at(AT_1205);
+            let report = run(&w.config, &clock, stub.endpoints());
+            assert_eq!(report.reason, "REFRESH_MORE_OFTEN", "{what}: {report:?}");
+            assert!(clock.slept().is_empty(), "{what}");
+        }
+    }
+
     #[test]
     fn the_probes_requests_take_the_other_timeout_and_never_the_snapshots() {
         // 5.4.1: the snapshot's 60 s is the hourly poll's; the probe's two

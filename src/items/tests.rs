@@ -102,6 +102,8 @@ impl World {
                 lock_file: dir.join("dp.lock"),
                 adhoc_memory_limit: "4GB".into(),
                 adhoc_threads: 1,
+                run: crate::guard::fixture::finished(&dir),
+                restarted: false,
             },
         }
     }
@@ -1026,6 +1028,59 @@ fn every_error_is_logged_with_its_type() {
 }
 
 // Writing
+
+// Guard 1 (5.3.7): `dp items` alone exits `75` at once where the deploy holds
+// jobs off, asking Blizzard for nothing; a fetch that meets a deploy before its
+// rename writes no file.
+#[test]
+fn items_alone_exits_at_once_where_a_deploy_holds_jobs_off() {
+    let dir = std::env::temp_dir().join(format!("dp-items-guard1-{}", std::process::id()));
+    for (what, run, reason, exit_wanted) in crate::guard::fixture::refusals(&dir) {
+        let mut w = World::at("guard-1", START);
+        w.snapshot("2026-11-26T11", &[10]);
+        w.stub.token_ok(5);
+        w.stub.item_ok(10);
+        w.config.run = run;
+        let report = w.go();
+        assert_eq!(report.reason, reason, "{what}: {report:?}");
+        assert_eq!(exit_status(&report), exit_wanted, "{what}");
+        assert_eq!(w.stub.item_requests(10), 0, "{what}: nothing was asked");
+        assert!(w.item_files().is_empty(), "{what}");
+        assert!(w.clock.slept().is_empty(), "{what}: no wait");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_fetch_that_meets_a_deploy_before_its_rename_writes_no_file() {
+    let w = World::at("guard-1-mid", START);
+    w.snapshot("2026-11-26T11", &[10, 11]);
+    w.stub.token_ok(5);
+    w.stub.item_ok(10);
+    w.stub.item_ok(11);
+    // The state turns to `changing` at the first wait, between the two items.
+    let clock =
+        crate::guard::fixture::DeployEnds::new(START, &w.config.run, 1, "changing: deploy 7");
+    let ids = ids_to_fetch(&w.config.data_dir).unwrap();
+    let report = fetch(
+        &w.config,
+        &clock,
+        &Blizzard::new(w.stub.endpoints()),
+        &ids,
+        Holding::Take,
+    );
+    assert!(
+        !clock.inner.slept().is_empty(),
+        "the fetch waited for its pacer"
+    );
+    assert_eq!(
+        exit_status(&report),
+        ExitStatus::CompletedWithErrors,
+        "{report:?}"
+    );
+    assert_eq!(report.errors[0].reason, "DEPLOY_CHANGING");
+    assert!(w.item_files().is_empty(), "{:?}", w.item_files());
+}
 
 #[test]
 fn a_lock_held_past_the_wait_leaves_the_items_for_the_next_run_and_no_file() {

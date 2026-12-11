@@ -19,6 +19,7 @@ use super::test_support::{SECRET, Stub, TOKEN, http_date};
 use super::*;
 use crate::config::Secret;
 use crate::error::{ExitStatus, exit_status};
+use crate::settings::scheduling::LOCK_WAIT;
 use crate::types::Hour;
 
 const BODY: &str = r#"{"_links":{},"auctions":[
@@ -92,6 +93,8 @@ impl World {
                 lock_file: dir.join("dp.lock"),
                 adhoc_memory_limit: "4GB".into(),
                 adhoc_threads: 1,
+                run: crate::guard::fixture::finished(&dir),
+                restarted: false,
             },
         }
     }
@@ -958,6 +961,79 @@ fn writing_subcommand_exits_75_when_the_lock_wait_runs_out() {
     assert!(!w.bronze("2026-11-26T11.parquet").exists());
     let waited: Duration = w.clock.slept().iter().sum();
     assert_eq!(waited, LOCK_WAIT);
+}
+
+// Guard 1 (5.3.7): `dp collect` takes the lock at its rename, so that is where
+// it reads the state; a state that holds jobs off makes it wait the changing
+// wait, a minute at a time, with the lock released.
+
+#[test]
+fn collect_waits_out_a_deploy_that_ends_inside_the_changing_wait() {
+    let w = World::at("deploy-ends", AT_1135);
+    w.stub.token_ok(5);
+    w.stub.snapshot(TOKEN, LM_11, 5);
+    crate::guard::fixture::set_state(&w.config.run, "changing: deploy 7");
+    let clock = crate::guard::fixture::DeployEnds::new(AT_1135, &w.config.run, 4, "finished");
+
+    let report = run(&w.config, &clock, w.stub.endpoints());
+
+    assert_eq!(report.reason, "OK", "{report:?}");
+    assert!(
+        w.bronze("2026-11-26T11.parquet").exists(),
+        "the hour is kept"
+    );
+    assert_eq!(clock.inner.slept(), vec![Duration::from_secs(60); 4]);
+}
+
+#[test]
+fn collect_still_held_off_after_the_changing_wait_exits_75_and_loses_the_hour() {
+    let w = World::at("deploy-lasts", AT_1135);
+    w.stub.token_ok(5);
+    w.stub.snapshot(TOKEN, LM_11, 5);
+    crate::guard::fixture::set_state(&w.config.run, "failed: the restore did not complete");
+
+    let report = w.go();
+
+    assert_eq!(report.reason, "DEPLOY_CHANGING");
+    assert_eq!(exit(&report), 75);
+    assert!(!w.bronze("2026-11-26T11.parquet").exists());
+    assert!(w.temporaries().is_empty(), "the run's temporary file went");
+    let waited: Duration = w.clock.slept().iter().sum();
+    assert_eq!(waited, crate::settings::scheduling::CHANGING_WAIT);
+}
+
+#[test]
+fn collect_on_another_image_exits_75_image_changed_at_once() {
+    let mut w = World::at("image-changed", AT_1135);
+    w.stub.token_ok(5);
+    w.stub.snapshot(TOKEN, LM_11, 5);
+    w.config.run = crate::guard::fixture::mounted(
+        w.config.data_dir.parent().unwrap(),
+        "finished",
+        Some("registry.invalid/dp@sha256:bbbb"),
+    );
+
+    let report = w.go();
+
+    assert_eq!(report.reason, "IMAGE_CHANGED");
+    assert_eq!(exit(&report), 75);
+    assert!(!w.bronze("2026-11-26T11.parquet").exists());
+    assert!(
+        w.clock.slept().is_empty(),
+        "no wait for what a wait cannot change"
+    );
+}
+
+#[test]
+fn collect_with_no_image_yet_exits_2() {
+    let mut w = World::at("no-image", AT_1135);
+    w.stub.token_ok(5);
+    w.stub.snapshot(TOKEN, LM_11, 5);
+    w.config.run =
+        crate::guard::fixture::mounted(w.config.data_dir.parent().unwrap(), "none", None);
+    let report = w.go();
+    assert_eq!(report.reason, "NO_IMAGE_YET");
+    assert_eq!(exit(&report), 2);
 }
 
 #[test]

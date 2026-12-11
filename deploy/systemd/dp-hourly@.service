@@ -6,11 +6,13 @@ After=network-online.target docker.service
 
 [Service]
 Type=exec
-# The environment's `.env`, which holds the image to run (DP_IMAGE) among the
-# settings of docs/5.4.1. The instance (%i) is the environment's name.
+# The environment's `.env`, which holds the settings of docs/5.4.1. The instance
+# (%i) is the environment's name; the image is the one `current.env` names
+# (docs/5.3.7 *How a job learns its image*), and each environment runs its own
+# copy of `dp-run`, which a deploy installs under its name (*The host files*).
 EnvironmentFile=/etc/dp/%i.env
 Environment=DP_ENV_FILE=/etc/dp/%i.env
-ExecStart=/usr/local/libexec/dp/dp-run hourly
+ExecStart=/usr/local/libexec/dp/%i/dp-run hourly
 # No restart: the next hourly timer is the retry. A `75` leaves the unit
 # failed, which is true: the hour is still unfetched until a later run takes it.
 Restart=no
