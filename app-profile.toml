@@ -53,9 +53,9 @@ compare_with = "production"
 
 [release]
 tag_prefix = "v"
-# The two jobs of the `Rust` workflow: cargo fmt, clippy and test on each
-# architecture, and every bats suite.
-required_checks = ["ubuntu-24.04", "ubuntu-24.04-arm"]
+# The `Rust` workflow's one job: cargo fmt, clippy and test on aarch64, and
+# every bats suite.
+required_checks = ["ubuntu-24.04-arm"]
 required_hooks = ["pre-deploy", "save-state", "migrate", "smoke", "restore-state"]
 # The milestone is the one gate the owner may set aside, with a reason.
 overridable = ["milestone"]
