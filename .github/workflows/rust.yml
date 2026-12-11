@@ -1,8 +1,8 @@
-# Format, lint and test `dp` on both architectures it ships for
+# Format, lint and test `dp` on the one architecture it ships for, aarch64
 # (docs/5.1.3 *Technology decisions*), and shellcheck and test its scripts, the
 # deploy's hooks among them, with their bats suites (docs/5.3.7). The compiler
 # is the one `rust-toolchain.toml` pins, which rustup installs when `cargo` first
-# runs. A release gates on this workflow's two jobs, so the suites gate it.
+# runs. A release gates on this workflow's job, so the suites gate it.
 name: Rust
 
 on:
@@ -19,8 +19,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # x86_64 and aarch64.
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        # aarch64 only (owner, 2026-12-11).
+        os: [ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
