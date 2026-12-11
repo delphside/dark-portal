@@ -67,9 +67,9 @@ print(eval(sys.argv[2]))' "$root/app-profile.toml" "$1"
     [ "$(profile 'p["release"]["tag_prefix"]')" = v ]
 }
 
-@test "the release gates on the Rust workflow's two jobs, which run the bats suites" {
-    [ "$(profile 'p["release"]["required_checks"]')" = "['ubuntu-24.04', 'ubuntu-24.04-arm']" ]
-    grep -q 'os: \[ubuntu-24.04, ubuntu-24.04-arm\]' "$root/.github/workflows/rust.yml"
+@test "the release gates on the Rust workflow's arm64 job, which runs the bats suites" {
+    [ "$(profile 'p["release"]["required_checks"]')" = "['ubuntu-24.04-arm']" ]
+    grep -q 'os: \[ubuntu-24.04-arm\]' "$root/.github/workflows/rust.yml"
     grep -q 'bats deploy/tests' "$root/.github/workflows/rust.yml"
     grep -q 'shellcheck' "$root/.github/workflows/rust.yml"
     [ ! -e "$root/.github/workflows/dp-run.yml" ]
