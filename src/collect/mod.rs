@@ -14,6 +14,7 @@ pub mod blizzard;
 pub mod clock;
 pub(crate) mod failure;
 pub mod lock;
+pub(crate) mod refresh;
 pub(crate) mod refused;
 pub(crate) mod session;
 pub mod snapshot;
@@ -37,9 +38,7 @@ use session::Session;
 
 use crate::config::Config;
 use crate::error::{ErrorType, Report, warned};
-use crate::settings::collection::{
-    POLL_INTERVAL, REFRESH_WINDOW_END, REFRESH_WINDOW_START, REGION,
-};
+use crate::settings::collection::{POLL_INTERVAL, REGION};
 use crate::settings::collection::{SNAPSHOT_SHARE_LEAST_PERCENT, SNAPSHOT_TOO_SMALL_RUN};
 use crate::settings::scheduling::LOCK_WAIT;
 use crate::types::Hour;
@@ -249,9 +248,12 @@ fn collect(
     if let Some(snapshot) = found {
         let past = refresh_past_hour(snapshot.last_modified);
         report = report.with_metadata("refresh_past_hour", clock_text(past));
-        if !refresh_as_expected(past) {
-            warnings.push(refresh_time_moved(&hour_text, past));
+        let found = refresh::warnings(&config.data_dir, hour, &hour_text, past);
+        if found.unreadable > 0 {
+            report =
+                report.with_metadata("refresh_history_unreadable", found.unreadable.to_string());
         }
+        warnings.extend(found.warnings);
         warnings.extend(snapshot.size_warnings.iter().cloned());
         if !snapshot.unknown_fields.is_empty() {
             warnings.push(field_new(&hour_text, &snapshot.unknown_fields));
@@ -274,23 +276,6 @@ fn refresh_past_hour(last_modified: DateTime<Utc>) -> std::time::Duration {
 /// A time past the hour as `mm:ss`.
 pub(crate) fn clock_text(past: std::time::Duration) -> String {
     format!("{:02}:{:02}", past.as_secs() / 60, past.as_secs() % 60)
-}
-
-/// Whether a refresh is inside the expected refresh window, its ends included.
-pub(crate) fn refresh_as_expected(past: std::time::Duration) -> bool {
-    (REFRESH_WINDOW_START..=REFRESH_WINDOW_END).contains(&past)
-}
-
-/// Blizzard refreshed the snapshot outside the expected window.
-fn refresh_time_moved(hour_label: &str, past: std::time::Duration) -> Report {
-    Report::warning(
-        "REFRESH_TIME_MOVED",
-        "Blizzard refreshed the snapshot at a minute past the hour outside the expected window.",
-    )
-    .with_metadata("hour", hour_label)
-    .with_metadata("refresh_past_hour", clock_text(past))
-    .with_metadata("window_start", clock_text(REFRESH_WINDOW_START))
-    .with_metadata("window_end", clock_text(REFRESH_WINDOW_END))
 }
 
 /// The snapshot has listing fields the parser does not know.

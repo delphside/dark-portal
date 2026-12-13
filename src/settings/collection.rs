@@ -45,12 +45,22 @@ pub const ITEM_FETCH_RATE_PER_SECOND: u32 = 50;
 /// "item attempts": the requests an item gets in one run, 3.
 pub const ITEM_ATTEMPTS: u32 = 3;
 
-/// "expected refresh window": a snapshot refreshed from this long past the hour,
-/// 20 minutes, to [`REFRESH_WINDOW_END`], is refreshed as expected.
-pub const REFRESH_WINDOW_START: Duration = Duration::from_secs(20 * 60);
+/// "refresh time history": the held hours, 24, whose refresh times the usual
+/// refresh time is the median of.
+pub const REFRESH_TIME_HISTORY: usize = 24;
 
-/// "expected refresh window": the end, 45 minutes past the hour, included.
-pub const REFRESH_WINDOW_END: Duration = Duration::from_secs(45 * 60);
+/// "refresh time tolerance": a refresh this far, 10 minutes, from the usual
+/// refresh time is as expected; one further warns `REFRESH_TIME_MOVED`.
+pub const REFRESH_TIME_TOLERANCE: Duration = Duration::from_secs(10 * 60);
+
+/// "refresh time least history": the fewest held hours, 6, a usual refresh
+/// time is learned from; with fewer there is none and no warning.
+pub const REFRESH_TIME_LEAST_HISTORY: usize = 6;
+
+/// "refresh boundary margin": a usual refresh time this near, 5 minutes, to
+/// the hour's start or to its end, the margin included, warns
+/// `REFRESH_NEAR_HOUR_BOUNDARY`.
+pub const REFRESH_BOUNDARY_MARGIN: Duration = Duration::from_secs(5 * 60);
 
 /// "expected refresh interval": the shortest time between one hour's
 /// `last-modified` and the next's that is as expected, 50 minutes.

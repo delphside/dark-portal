@@ -149,7 +149,7 @@ fn export_writes_nothing_where_nothing_is_new() {
     let first = export_it(&w);
     assert_eq!(
         first.metadata["rewritten"],
-        "item_day.parquet,item.parquet,profiles.sql"
+        "item_day.parquet,item.parquet,refresh_move.parquet,profiles.sql"
     );
     let before = files(&w);
     let second = export_it(&w);
@@ -190,7 +190,12 @@ fn no_committed_hour_writes_no_hour_file_and_the_other_files() {
     assert_eq!(report.metadata["hours"], "0");
     assert_eq!(
         names(&w),
-        ["item.parquet", "item_day.parquet", "profiles.sql"]
+        [
+            "item.parquet",
+            "item_day.parquet",
+            "profiles.sql",
+            "refresh_move.parquet"
+        ]
     );
 }
 

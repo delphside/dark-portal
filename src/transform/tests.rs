@@ -996,6 +996,67 @@ fn listing_first_seen_after_a_gap_has_no_posting_hour_or_queue_at_posting() {
 }
 
 #[test]
+fn a_skipped_hour_is_a_gap_and_the_next_compares_with_the_hour_before_it() {
+    // Refreshes at 10:59:59 and then 12:00:01 (5.2.1 *A refresh that jitters*):
+    // hour 11 has no snapshot, and hour 12 is compared with hour 10, span 2.
+    let w = World::new("jitter-skipped");
+    w.snapshot_modified(
+        10,
+        &[l(1, 100, 1), l(2, 100, 1)],
+        Some("2026-11-20T10:59:59Z"),
+    );
+    w.snapshot_modified(
+        12,
+        &[l(1, 100, 1), l(3, 100, 1)],
+        Some("2026-11-20T12:00:01Z"),
+    );
+    let report = w.run();
+
+    assert_eq!(exit_status(&report), ExitStatus::Completed, "{report:?}");
+    assert_eq!(warned_of(&report), ["HOUR_MISSED"]);
+    let lake = w.open();
+    assert_eq!(gaps(&lake), [h(11)]);
+    assert_eq!(
+        processed(&lake),
+        [(h(10), None), (h(12), Some(2))],
+        "hour 12 compares with hour 10"
+    );
+    // Nothing is counted twice: each listing has one event of its own, all
+    // dated to hour 12 with the span of 2, none to the missed hour.
+    let all = events(&lake);
+    assert!(
+        all.iter().all(|e| e.hour == h(12) && e.span == 2),
+        "{all:#?}"
+    );
+    assert_eq!(only(&all, 3).kind, EventKind::Posted);
+    assert!(all.iter().all(|e| e.id.0 != 1), "listing 1 is unchanged");
+    assert_eq!(only(&all, 2).hour, h(12));
+}
+
+#[test]
+fn two_refreshes_in_one_hour_leave_one_snapshot_and_the_next_hour_has_span_1() {
+    // Only the first of two refreshes inside hour 11 is held (the collect
+    // tests show the second is never fetched), so hour 12 follows it.
+    let w = World::new("jitter-two-refreshes");
+    w.snapshot_modified(11, &[l(1, 100, 1)], Some("2026-11-20T11:05:00Z"));
+    w.snapshot_modified(
+        12,
+        &[l(1, 100, 1), l(2, 100, 1)],
+        Some("2026-11-20T12:05:00Z"),
+    );
+    let report = w.run();
+
+    assert_eq!(exit_status(&report), ExitStatus::Completed, "{report:?}");
+    assert!(report.warnings.is_empty(), "{report:?}");
+    let lake = w.open();
+    assert_eq!(processed(&lake), [(h(11), None), (h(12), Some(1))]);
+    assert!(gaps(&lake).is_empty());
+    let all = events(&lake);
+    assert_eq!(all.len(), 1, "{all:#?}");
+    assert_eq!(only(&all, 2).kind, EventKind::Posted);
+}
+
+#[test]
 fn events_after_missed_hours_are_dated_to_the_current_hour_with_their_span() {
     // TD-G: h10 held, h11 and h12 missed, C is h13, span 3, window [10, 13].
     let w = World::new("td-g");
@@ -2349,4 +2410,102 @@ fn a_rebuild_raises_the_hour_warnings_again_for_every_hour_it_processes() {
     }
     let again = warned_of(&w.run()).join(",");
     assert_eq!(again, first);
+}
+
+/// A world with an hour of one listing for each of the hours 0 to `last`,
+/// each refreshed at the `mm:ss` past it that `past` gives for the hour.
+fn refreshing(name: &str, last: i64, past: impl Fn(i64) -> &'static str) -> World {
+    let w = World::new(name);
+    for n in 0..=last {
+        let modified = format!("2026-11-20T{n:02}:{}Z", past(n));
+        w.snapshot_modified(n, &[l(1, 100, 1)], Some(&modified));
+    }
+    w
+}
+
+/// `reference.refresh_move`: hour, refresh seconds, usual seconds, hours
+/// learned from.
+fn refresh_moves(lake: &Lake) -> Vec<(Hour, u32, u32, u32)> {
+    lake.connection()
+        .prepare(
+            "SELECT hour_number(hour), refresh_past_hour_seconds, \
+             usual_refresh_past_hour_seconds, hours_learned_from \
+             FROM reference.refresh_move ORDER BY hour",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((Hour(row.get(0)?), row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn a_lasting_move_of_the_refresh_is_recorded_once_at_its_first_hour() {
+    // Hours 0 to 9 at :46:00, then hours 10 to 23 at :31:40. Hours 10 and 11
+    // are both more than 10 minutes from the usual time before them, so the
+    // move starts at hour 10 and is recorded when hour 11 is processed. The
+    // usual time follows (the median of the held hours reaches :38:50 at
+    // hour 20, 7:10 from :31:40), and the run of hours moved ends: one row.
+    let w = refreshing(
+        "move-lasting",
+        23,
+        |n| if n < 10 { "46:00" } else { "31:40" },
+    );
+    let report = w.run();
+    assert_eq!(exit_status(&report), ExitStatus::Completed, "{report:?}");
+    assert_eq!(
+        refresh_moves(&w.open()),
+        [(h(10), 31 * 60 + 40, 46 * 60, 10)]
+    );
+}
+
+#[test]
+fn one_odd_hour_is_not_a_move() {
+    let w = refreshing(
+        "move-odd-hour",
+        14,
+        |n| if n == 10 { "20:00" } else { "46:00" },
+    );
+    assert_eq!(exit_status(&w.run()), ExitStatus::Completed);
+    assert!(refresh_moves(&w.open()).is_empty());
+}
+
+#[test]
+fn a_move_is_recorded_only_where_a_usual_time_was_learned_before_it() {
+    // Four hours at :46:00 and two at :20:00: the usual time is learned from
+    // at least 6 hours, so the first moved hour has none to be moved from.
+    let w = refreshing(
+        "move-too-early",
+        5,
+        |n| if n < 4 { "46:00" } else { "20:00" },
+    );
+    assert_eq!(exit_status(&w.run()), ExitStatus::Completed);
+    assert!(refresh_moves(&w.open()).is_empty());
+}
+
+#[test]
+fn a_move_is_recorded_once_when_the_hours_are_processed_over_several_runs() {
+    let w = refreshing("move-twice", 11, |n| if n < 10 { "46:00" } else { "31:40" });
+    // Up to hour 10 first: only one hour of the move is held.
+    let first = World::new("move-twice-first");
+    for n in 0..=10 {
+        let modified = format!(
+            "2026-11-20T{n:02}:{}Z",
+            if n < 10 { "46:00" } else { "31:40" }
+        );
+        first.snapshot_modified(n, &[l(1, 100, 1)], Some(&modified));
+    }
+    assert_eq!(exit_status(&first.run()), ExitStatus::Completed);
+    assert!(refresh_moves(&first.open()).is_empty());
+    for n in 11..=11 {
+        let modified = format!("2026-11-20T{n:02}:31:40Z");
+        first.snapshot_modified(n, &[l(1, 100, 1)], Some(&modified));
+    }
+    assert_eq!(exit_status(&first.run()), ExitStatus::Completed);
+    assert_eq!(refresh_moves(&first.open()).len(), 1);
+    // The same hours in one run give the same row.
+    assert_eq!(exit_status(&w.run()), ExitStatus::Completed);
+    assert_eq!(refresh_moves(&w.open()), refresh_moves(&first.open()));
 }

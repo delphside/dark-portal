@@ -116,7 +116,7 @@ pub(crate) struct Outcome {
     /// the rest of its time, to the hourly processing bound's, which is judged
     /// with the transform's ([`crate::bound`]).
     pub took: Vec<(Hour, Duration)>,
-    /// Each of `item_day.parquet`, `item.parquet` and `profiles.sql` that was
+    /// Each of `item_day.parquet`, `item.parquet`, `refresh_move.parquet` and `profiles.sql` that was
     /// rewritten.
     pub rewritten: Vec<&'static str>,
     /// Each failure the run carried on past.
@@ -259,6 +259,7 @@ fn write_all(
     for (name, table) in [
         ("item_day.parquet", "gold.item_day"),
         ("item.parquet", "reference.item"),
+        ("refresh_move.parquet", "reference.refresh_move"),
     ] {
         if stopped {
             break;
@@ -425,6 +426,7 @@ pub(crate) fn profiles_text() -> String {
     }
     text.push_str(&view("gold", "item_day", "item_day.parquet"));
     text.push_str(&view("reference", "item", "item.parquet"));
+    text.push_str(&view("reference", "refresh_move", "refresh_move.parquet"));
     text.push('\n');
     text.push_str(&settings_sql());
     text.push('\n');
