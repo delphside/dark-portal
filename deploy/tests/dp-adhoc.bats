@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 # `deploy/dp-adhoc` with a docker that is a script: the limits it passes, the
-# read-only mounts, the single copy of the catalog it opens, and the clear
+# read-only mounts, the session's own copy of the catalog it opens, and the clear
 # failures (docs/5.3.2 *An ad hoc session*). What only a real lake shows (DuckLake
-# attached READ_ONLY against the copy, a runaway query stopped while the hourly
+# attached READ_ONLY against the copy, a copy renamed over while a session is open, a runaway query stopped while the hourly
 # job carries on) is E5's.
 
 bats_require_minimum_version 1.5.0
@@ -18,10 +18,18 @@ case "$1" in
     run)
         shift
         printf '%s\n' "$@" > "$FAKE_LOG"
+        # A new shared copy is renamed over where a test says, as an hour's run
+        # does while a session is open; then what the session reads is taken.
+        if [ -n "${FAKE_RENAME_OVER:-}" ]; then
+            echo "$FAKE_RENAME_OVER" > "$FAKE_SHARED.new" && mv "$FAKE_SHARED.new" "$FAKE_SHARED"
+        fi
         # The spill folder is there while the session runs: the one read-write mount.
         for argument in "$@"; do
             case "$argument" in
-                */duckdb-tmp/adhoc-*:*) [ -d "${argument%%:*}" ] && echo "${argument%%:*}" > "$FAKE_SPILL" ;;
+                */duckdb-tmp/adhoc-*:*)
+                    [ -d "${argument%%:*}" ] && echo "${argument%%:*}" > "$FAKE_SPILL"
+                    [ -f "${argument%%:*}/catalog.sqlite" ] && cat "${argument%%:*}/catalog.sqlite" > "$FAKE_SESSION_COPY"
+                    ;;
             esac
         done
         exit "${FAKE_RUN_STATUS:-0}"
@@ -36,7 +44,15 @@ echo "$@" >> "$FAKE_CHOWN"
 exit "${FAKE_CHOWN_STATUS:-0}"
 CHOWN
     chmod +x "$dir/bin/chown"
+    # The catalog is copied with `cp`; a script says whether it fails.
+    cat > "$dir/bin/cp" <<'CP'
+#!/usr/bin/env bash
+[ -n "${FAKE_CP_STATUS:-}" ] && exit "$FAKE_CP_STATUS"
+exec /bin/cp "$@"
+CP
+    chmod +x "$dir/bin/cp"
     export FAKE_CHOWN="$dir/chown" FAKE_LOG="$dir/log" FAKE_SPILL="$dir/spill"
+    export FAKE_SESSION_COPY="$dir/session-copy" FAKE_SHARED="$dir/data/lake/adhoc/catalog.sqlite"
     export PATH="$dir/bin:$PATH"
     export DP_IMAGE=dp:test DP_ENV_FILE="$dir/test.env" DP_RUN_USER=1000:1000
     export DP_ADHOC_CONTAINER_MEMORY=3g DP_CONTAINER_MEMORY=2g DP_DATA_DIR="$dir/data"
@@ -72,24 +88,25 @@ adhoc() {
     [ "$status" -eq 0 ]
     run ! grep -qx -- '-safe' "$FAKE_LOG"
     spill=$(grep -o "$DP_DATA_DIR/state/duckdb-tmp/adhoc-[A-Za-z0-9]*" "$FAKE_LOG" | head -n 1)
-    grep -qxF "SET allowed_directories = ['$DP_DATA_DIR/lake/data/', '$DP_DATA_DIR/bronze/', '$DP_DATA_DIR/lake/adhoc/', '$spill/']" "$FAKE_LOG"
+    grep -qxF "SET allowed_directories = ['$DP_DATA_DIR/lake/data/', '$DP_DATA_DIR/bronze/', '$spill/']" "$FAKE_LOG"
     [ "$(grep -n "^USE lake$" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "^SET allowed_directories" "$FAKE_LOG" | cut -d: -f1)" ]
     [ "$(grep -n "^SET allowed_directories" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "enable_external_access" "$FAKE_LOG" | cut -d: -f1)" ]
     [ "$(tail -n 3 "$FAKE_LOG" | head -n 1)" = "SET enable_external_access = false" ]
     grep -qx "SET memory_limit = '4GB'" "$FAKE_LOG"
     grep -qx "SET threads = 2" "$FAKE_LOG"
     [ "$(tail -n 1 "$FAKE_LOG")" = "SET lock_configuration = true" ]
-    grep -qx "ATTACH 'ducklake:sqlite:$DP_DATA_DIR/lake/adhoc/catalog.sqlite' AS lake (DATA_PATH '$DP_DATA_DIR/lake/data/', READ_ONLY)" "$FAKE_LOG"
+    grep -qx "ATTACH 'ducklake:sqlite:$spill/catalog.sqlite' AS lake (DATA_PATH '$DP_DATA_DIR/lake/data/', READ_ONLY)" "$FAKE_LOG"
+    run ! grep -qF "ducklake:sqlite:$DP_DATA_DIR/lake/adhoc" "$FAKE_LOG"
     grep -qx "SET autoinstall_known_extensions = false" "$FAKE_LOG"
 }
 
-@test "the lake's data, bronze and the copy's folder are mounted read-only and nothing else is" {
+@test "the lake's data and bronze are mounted read-only, the shared copy's folder is not mounted, and nothing else is" {
     adhoc
     [ "$status" -eq 0 ]
     grep -qx -- "$DP_DATA_DIR/lake/data:$DP_DATA_DIR/lake/data:ro" "$FAKE_LOG"
     grep -qx -- "$DP_DATA_DIR/bronze:$DP_DATA_DIR/bronze:ro" "$FAKE_LOG"
-    grep -qx -- "$DP_DATA_DIR/lake/adhoc:$DP_DATA_DIR/lake/adhoc:ro" "$FAKE_LOG"
-    [ "$(grep -c ':ro$' "$FAKE_LOG")" -eq 3 ]
+    run ! grep -qF "$DP_DATA_DIR/lake/adhoc" "$FAKE_LOG"
+    [ "$(grep -c ':ro$' "$FAKE_LOG")" -eq 2 ]
     run ! grep -q "dp\.lock\|DP_LOCK_FILE" "$FAKE_LOG"
     run ! grep -q -- '--env-file' "$FAKE_LOG"
 }
@@ -121,8 +138,8 @@ adhoc() {
     spill=$(cat "$FAKE_SPILL")
     [[ "$spill" == "$DP_DATA_DIR/state/duckdb-tmp/adhoc-"* ]]
     grep -qx -- "$spill:$spill" "$FAKE_LOG"
-    [ "$(grep -c -- '--volume' "$FAKE_LOG")" -eq 4 ]
-    [ "$(grep -c ':ro$' "$FAKE_LOG")" -eq 3 ]
+    [ "$(grep -c -- '--volume' "$FAKE_LOG")" -eq 3 ]
+    [ "$(grep -c ':ro$' "$FAKE_LOG")" -eq 2 ]
     grep -qx "SET temp_directory = '$spill'" "$FAKE_LOG"
     # Set before the configuration is locked.
     [ "$(grep -n "temp_directory" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "lock_configuration" "$FAKE_LOG" | cut -d: -f1)" ]
@@ -132,7 +149,7 @@ adhoc() {
 @test "the spill folder is made over to the container's user, and a failed chown is exit 2" {
     adhoc
     [ "$status" -eq 0 ]
-    [ "$(cat "$FAKE_CHOWN")" = "1000:1000 $(cat "$FAKE_SPILL")" ]
+    [ "$(head -n 1 "$FAKE_CHOWN")" = "1000:1000 $(cat "$FAKE_SPILL")" ]
 
     rm -f "$FAKE_LOG"
     FAKE_CHOWN_STATUS=1 adhoc
@@ -157,12 +174,33 @@ adhoc() {
     [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
 }
 
-@test "the session takes no copy of its own and leaves nothing behind, the single copy untouched" {
+@test "the session attaches a copy in its own spill folder, the shared copy untouched, and the copy is gone after exit" {
     before=$(find "$DP_DATA_DIR" | sort)
     adhoc
     [ "$status" -eq 0 ]
+    spill=$(cat "$FAKE_SPILL")
+    # The session had its own copy of the shared one, made over to its user.
+    [ "$(cat "$FAKE_SESSION_COPY")" = "the single copy" ]
+    grep -qx "1000:1000 $spill/catalog.sqlite" "$FAKE_CHOWN"
+    # Nothing is left, and the shared copy is as it was.
+    [ ! -e "$spill" ]
     [ "$(find "$DP_DATA_DIR" | sort)" = "$before" ]
     [ "$(cat "$DP_DATA_DIR/lake/adhoc/catalog.sqlite")" = "the single copy" ]
+}
+
+@test "a failed copy of the catalog exits 2 naming the file, with no container run and nothing left" {
+    FAKE_CP_STATUS=1 adhoc
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"cannot copy the lake's catalog $DP_DATA_DIR/lake/adhoc/catalog.sqlite"* ]]
+    [ ! -f "$FAKE_LOG" ]
+    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
+}
+
+@test "the session's copy holds the shared copy as it was at start, though a new one is renamed over it after" {
+    FAKE_RENAME_OVER="the next hour's copy" adhoc
+    [ "$status" -eq 0 ]
+    [ "$(cat "$FAKE_SESSION_COPY")" = "the single copy" ]
+    [ "$(cat "$DP_DATA_DIR/lake/adhoc/catalog.sqlite")" = "the next hour's copy" ]
 }
 
 @test "a session's failure leaves nothing behind either" {
