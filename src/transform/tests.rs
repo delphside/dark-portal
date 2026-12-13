@@ -2578,3 +2578,37 @@ fn an_earlier_hour_whose_refresh_cannot_be_read_is_warned_of_by_the_hour_that_mi
     assert_eq!(warning["files"], "1");
     assert!(!warning.contains_key("detail"));
 }
+
+#[test]
+fn only_the_hours_the_usual_time_is_learned_from_count_as_unread() {
+    // 26 hours are held before hour 16, which `judge` reads: the 24 latest are
+    // the history, so a damaged file at index 24 or 25 (hours -9 and -10) is
+    // not warned of, as collect, which reads 24, does not, and one at index 23
+    // (hour -8) is.
+    for (name, damaged, warns) in [
+        ("index-25", -10, false),
+        ("index-24", -9, false),
+        ("index-23", -8, true),
+    ] {
+        let w = World::new(&format!("move-unread-window-{name}"));
+        for n in -10..=15 {
+            w.snapshot(n, &[l(1, 100, 1)]);
+        }
+        assert_eq!(exit_status(&w.run()), ExitStatus::Completed, "{name}");
+        std::fs::write(bronze::path(&w.config.data_dir, h(damaged)), b"damaged").unwrap();
+        w.snapshot(16, &[l(1, 100, 1)]);
+        let report = w.run();
+
+        assert_eq!(
+            exit_status(&report),
+            ExitStatus::Completed,
+            "{name}: {report:?}"
+        );
+        if warns {
+            assert_eq!(warned_of(&report), ["REFRESH_HISTORY_UNREADABLE"], "{name}");
+            assert_eq!(report.warnings[0].metadata["files"], "1", "{name}");
+        } else {
+            assert!(report.warnings.is_empty(), "{name}: {report:?}");
+        }
+    }
+}

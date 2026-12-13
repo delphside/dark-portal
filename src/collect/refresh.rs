@@ -161,7 +161,13 @@ impl Held {
             .take(REFRESH_TIME_HISTORY + extra)
             .map(|held| (held, refresh_of(connection, data_dir, held)))
             .collect();
-        unread.files = files.iter().filter(|(_, past)| past.is_none()).count();
+        // Only the hours the usual time is learned from are counted, so collect
+        // and transform report alike; the extra ones are not.
+        unread.files = files
+            .iter()
+            .take(REFRESH_TIME_HISTORY)
+            .filter(|(_, past)| past.is_none())
+            .count();
         Held { files, unread }
     }
 
