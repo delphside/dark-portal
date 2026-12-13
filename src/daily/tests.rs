@@ -2851,6 +2851,34 @@ fn a_stale_ad_hoc_folder_is_kept_while_its_lock_is_held_and_removed_once_it_is_f
 }
 
 #[test]
+fn a_stale_folder_whose_lock_cannot_be_tried_is_kept_and_counted() {
+    // Fail closed: only no lock file, or a lock granted, means not running. A
+    // lock file that cannot be opened (a link to itself, which fails whoever
+    // runs the test) is kept, and counted as in use.
+    let w = world("daily-adhoc-lock-unopenable");
+    let now: DateTime<Utc> = NOW.parse().unwrap();
+    let stale_age = DAILY_RUN_TIME_LIMIT + TEMPORARY_FILE_MARGIN;
+    let session = spill_folder(&w, "adhoc-uNoPeN", now, stale_age + secs(1));
+    std::os::unix::fs::symlink(
+        crate::adhoc::SESSION_LOCK,
+        session.join(crate::adhoc::SESSION_LOCK),
+    )
+    .unwrap();
+    fs::File::open(&session)
+        .unwrap()
+        .set_modified(std::time::SystemTime::from(
+            now - ChronoDuration::from_std(stale_age + secs(1)).unwrap(),
+        ))
+        .unwrap();
+
+    let report = go(&w);
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert!(session.exists());
+    assert_eq!(report.metadata["spill_folders_removed"], "0");
+    assert_eq!(report.metadata["spill_folders_in_use"], "1");
+}
+
+#[test]
 fn daily_keeps_a_running_jobs_spill_folder() {
     // One touched within the run time limit and margin may be a running job's.
     let (w, [_, _, live]) = spill_folders("daily-spill-live");

@@ -135,17 +135,17 @@ impl Unread {
 
 /// What the held hours before an hour say of the refresh time.
 struct Held {
-    /// The held hours before the hour, the latest first, as many as the
-    /// *refresh time history* and two more ([`judge`] looks two hours back),
-    /// each with its refresh time past the hour. A file that cannot be read
-    /// gives none, so the time is learned from fewer hours.
-    hours: Vec<(Hour, Duration)>,
+    /// The last held hours before the hour, the latest first: the *refresh
+    /// time history* of them, and `extra` more where [`judge`] looks further
+    /// back, each with its refresh time past the hour, or none where its file
+    /// cannot be read.
+    files: Vec<(Hour, Option<Duration>)>,
     /// What could not be read.
     unread: Unread,
 }
 
 impl Held {
-    fn read(connection: &Connection, data_dir: &Path, hour: Hour) -> Held {
+    fn read(connection: &Connection, data_dir: &Path, hour: Hour, extra: usize) -> Held {
         let mut unread = Unread::default();
         let held = crate::transform::bronze::hours(data_dir).unwrap_or_else(|failure| {
             unread.detail = Some(match failure {
@@ -154,38 +154,36 @@ impl Held {
             });
             Vec::new()
         });
-        let mut hours = Vec::new();
-        for held in held
+        let files: Vec<(Hour, Option<Duration>)> = held
             .into_iter()
             .filter(|h| *h < hour)
             .rev()
-            .take(REFRESH_TIME_HISTORY + 2)
-        {
-            match refresh_of(connection, data_dir, held) {
-                Some(past) => hours.push((held, past)),
-                None => unread.files += 1,
-            }
-        }
-        Held { hours, unread }
+            .take(REFRESH_TIME_HISTORY + extra)
+            .map(|held| (held, refresh_of(connection, data_dir, held)))
+            .collect();
+        unread.files = files.iter().filter(|(_, past)| past.is_none()).count();
+        Held { files, unread }
     }
 
-    /// The usual refresh time of the hours held before the `skip`th latest of
-    /// them (none skipped: before the hour itself), from at most the *refresh
-    /// time history* of them.
+    /// The usual refresh time of the last *refresh time history* held hours
+    /// from the `skip`th latest on (none skipped: before the hour itself). An
+    /// hour whose file could not be read is one of them without a time, so it
+    /// only lessens the count, and no older hour takes its place.
     fn usual_after(&self, skip: usize) -> Option<Usual> {
         let times: Vec<Duration> = self
-            .hours
+            .files
             .iter()
             .skip(skip)
-            .map(|(_, past)| *past)
+            .take(REFRESH_TIME_HISTORY)
+            .filter_map(|(_, past)| *past)
             .collect();
-        usual(&times[..times.len().min(REFRESH_TIME_HISTORY)])
+        usual(&times)
     }
 
     /// Whether the `index`th latest held hour was refreshed further than the
     /// tolerance from the usual time before it.
     fn moved_at(&self, index: usize) -> bool {
-        let Some((_, past)) = self.hours.get(index) else {
+        let Some((_, Some(past))) = self.files.get(index) else {
             return false;
         };
         self.usual_after(index + 1)
@@ -245,7 +243,7 @@ pub(super) fn warnings_with(
             };
         }
     };
-    let held = Held::read(&connection, data_dir, hour);
+    let held = Held::read(&connection, data_dir, hour, 0);
     let mut reports = Vec::new();
     if let Some(usual) = held.usual_after(0) {
         if moved(past, &usual) {
@@ -310,14 +308,16 @@ pub(crate) struct Judged {
 /// because the schedule returned or because the usual time has followed it, and
 /// that hour is recorded as `Ended`, once. A run of one hour has no row.
 pub(crate) fn judge(connection: &Connection, data_dir: &Path, hour: Hour) -> Judged {
-    let held = Held::read(connection, data_dir, hour);
+    let held = Held::read(connection, data_dir, hour, 2);
     let change = refresh_of(connection, data_dir, hour).and_then(|own| {
         let usual = held.usual_after(0)?;
         if moved(own, &usual) {
             if !held.moved_at(0) || held.moved_at(1) {
                 return None;
             }
-            let (first, past_hour) = *held.hours.first()?;
+            let (first, Some(past_hour)) = *held.files.first()? else {
+                return None;
+            };
             return Some(Change {
                 kind: ChangeKind::Moved,
                 hour: first,

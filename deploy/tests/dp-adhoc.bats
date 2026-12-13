@@ -198,8 +198,21 @@ adhoc() {
     [ "$(cat "$DP_DATA_DIR/lake/adhoc/catalog.sqlite")" = "the single copy" ]
 }
 
-@test "a failed chown of the catalog copy exits 2 with no container run and nothing left" {
+@test "the session's lock file is made over to the container's user, and a failed chown of it is exit 2" {
+    adhoc
+    [ "$status" -eq 0 ]
+    grep -qx "1000:1000 $(cat "$FAKE_SPILL")/session.lock" "$FAKE_CHOWN"
+
+    rm -f "$FAKE_LOG" "$FAKE_CHOWN"
     FAKE_CHOWN_FAIL_ON=2 adhoc
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"cannot make the session lock"* ]]
+    [ ! -f "$FAKE_LOG" ]
+    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
+}
+
+@test "a failed chown of the catalog copy exits 2 with no container run and nothing left" {
+    FAKE_CHOWN_FAIL_ON=3 adhoc
     [ "$status" -eq 2 ]
     [[ "$output" == *"cannot make the catalog copy"* ]]
     [ ! -f "$FAKE_LOG" ]
