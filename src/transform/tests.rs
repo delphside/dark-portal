@@ -2472,6 +2472,27 @@ fn a_lasting_move_is_recorded_as_moved_and_ended_when_the_usual_time_follows_it(
 }
 
 #[test]
+fn a_two_hour_excursion_that_returns_is_recorded_as_moved_and_ended() {
+    // The shortest run that is a move: hours 10 and 11 at :31:40, back at
+    // :46:00 from hour 12.
+    let w = refreshing("move-returns-2", 14, |n| {
+        if (10..12).contains(&n) {
+            "31:40"
+        } else {
+            "46:00"
+        }
+    });
+    assert_eq!(exit_status(&w.run()), ExitStatus::Completed);
+    assert_eq!(
+        refresh_moves(&w.open()),
+        [
+            (h(10), "moved".to_owned(), 31 * 60 + 40, 46 * 60, 10),
+            (h(12), "ended".to_owned(), 46 * 60, 46 * 60, 12),
+        ]
+    );
+}
+
+#[test]
 fn a_move_that_returns_before_the_median_follows_is_recorded_as_moved_and_ended() {
     // Five hours at :31:40 among :46:00, then back at :46:00 at hour 15, which
     // the usual time (still :46:00) says is as expected: the move ended.
