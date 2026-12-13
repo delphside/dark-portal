@@ -8,8 +8,9 @@
 //! a catalog with a journal or a write-ahead log beside it is one a write did
 //! not finish in, which is not copied. The copy is written to a temporary file of the run's own, synced
 //! and renamed into place, so a reader opening it sees the whole of the old or
-//! of the new file, and a session that has it open keeps reading the old file
-//! through its open handle when the rename lands.
+//! of the new file. A session does not keep the shared copy open, since DuckDB
+//! reopens a SQLite catalog by path: `deploy/dp-adhoc` copies it into the
+//! session's own spill folder at its start.
 //!
 //! A copy that fails is a warning, `ADHOC_COPY_FAILED`, and never fails the run:
 //! the previous copy stays.

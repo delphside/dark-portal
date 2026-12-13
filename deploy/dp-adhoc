@@ -6,13 +6,18 @@
 #   dp-adhoc
 #   dp-adhoc --help
 #
-# It opens the one copy of the lake's catalog, `lake/adhoc/catalog.sqlite`,
-# which `dp hourly` and `dp daily` refresh after their commits (docs/5.4.2 *The
-# ad hoc copy*): DuckLake attached READ_ONLY against it, with the lake's data
-# files and bronze mounted read-only at their own paths. The session sees the
-# lake as of the copy; a copy renamed into place while it is open does not
-# change what it reads, since it holds the old file open. It takes no copy of
-# its own, takes no lock, and changes nothing a job reads or writes.
+# It copies the one shared copy of the lake's catalog,
+# `lake/adhoc/catalog.sqlite`, which `dp hourly` and `dp daily` refresh after
+# their commits (docs/5.4.2 *The ad hoc copy*), into its own spill folder and
+# attaches that: DuckLake READ_ONLY against it, with the lake's data files and
+# bronze mounted read-only at their own paths. The session sees the lake as of
+# its start. It must own the copy because DuckDB's SQLite catalog reopens the
+# file by its path as it reads, so a shared copy renamed into place while a
+# session is open would change what the session sees (TT15 on E5 showed it; the
+# owner's decision of 2026-12-13). `cp` opens one file and reads it to the end,
+# and the jobs only ever replace the shared copy by rename, so the session gets
+# one whole version. It takes no lock, and changes nothing a job reads or
+# writes; the shared copy's folder is not mounted.
 #
 # The container is bounded by the operating system, not by what is typed in it:
 # `--memory` and `--memory-swap` from DP_ADHOC_CONTAINER_MEMORY (its own cap,
@@ -23,8 +28,8 @@
 # DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS, so it spills before the hard cap.
 # `SET` cannot change them (`lock_configuration`). Once the lake is attached,
 # DuckDB's external access is turned off, so a query reads only the lake's
-# data, bronze, the copy's folder and the spill folder, writes only the spill
-# folder and loads no new extension (`allowed_directories`,
+# data, bronze and the spill folder (which holds the session's copy of the
+# catalog), writes only the spill folder and loads no new extension (`allowed_directories`,
 # `enable_external_access`); it can still attach an in-memory database or a
 # file in those folders. These are a first line only: `.open` starts a fresh
 # database without them and `.shell` runs outside DuckDB, so the container's
@@ -33,10 +38,11 @@
 #
 # The one thing the session writes is its spill folder, `adhoc-XXXXXX` under
 # the data folder's `state/duckdb-tmp/` (where the jobs' spill folders are),
-# mounted read-write and set as DuckDB's `temp_directory`. It is made here and
-# removed on exit; one a kill leaves is swept by `dp daily` as any spill folder
-# is. The folder is made over to DP_RUN_USER (`chown`), so the launcher may run
-# as root or as that user.
+# mounted read-write and set as DuckDB's `temp_directory`; it holds the
+# session's copy of the catalog too. It is made here and removed on exit, the
+# copy with it; one a kill leaves is swept by `dp daily` as any spill folder is.
+# The folder and the copy are made over to DP_RUN_USER (`chown`), so the
+# launcher may run as root or as that user.
 #
 # The path of the copy repeats `src/adhoc.rs`'s `copy_path` and `lake/mod.rs`'s
 # `catalog_file`, which a shell script cannot share.
@@ -51,7 +57,8 @@
 #   2   stopped on a fundamental error: a setting needed is missing, there is
 #       no copy of the catalog yet, the spill root `state/duckdb-tmp` is
 #       missing, the spill folder cannot be made over to DP_RUN_USER (a failed
-#       chown), docker unable to run the container (its 125 to 127)
+#       chown), the catalog cannot be copied into it (a failed cp, such as a
+#       full disk) or made over, docker unable to run the container (its 125 to 127)
 #   64  usage error
 #   70  unexpected error: any other exit status from the container, such as a
 #       kill's 137 or a 2
@@ -135,6 +142,11 @@ spill=$(mktemp -d "$spill_root/adhoc-XXXXXX") || die 2 "cannot make a spill fold
 trap 'rm -rf "$spill"' EXIT
 chown "$DP_RUN_USER" "$spill" || die 2 "cannot make the spill folder $spill over to $DP_RUN_USER"
 
+# The session's own copy of the catalog, in its spill folder.
+session_copy="$spill/catalog.sqlite"
+cp "$copy" "$session_copy" || die 2 "cannot copy the lake's catalog $copy into $spill (is the disk full?)"
+chown "$DP_RUN_USER" "$session_copy" || die 2 "cannot make the catalog copy $session_copy over to $DP_RUN_USER"
+
 docker_args=(
     --rm --init
     --name "dp-adhoc-${env_name}-$$"
@@ -145,7 +157,6 @@ docker_args=(
     --read-only --tmpfs /tmp --cap-drop ALL
     --security-opt no-new-privileges
     --network none
-    --volume "$copy_dir:$copy_dir:ro"
     --volume "$lake_data:$lake_data:ro"
     --volume "$bronze:$bronze:ro"
     --volume "$spill:$spill"
@@ -169,9 +180,9 @@ duckdb_args=(
     -cmd "SET memory_limit = '$DP_ADHOC_MEMORY_LIMIT'"
     -cmd "SET threads = $DP_ADHOC_THREADS"
     -cmd "SET temp_directory = '$spill'"
-    -cmd "ATTACH 'ducklake:sqlite:$copy' AS lake (DATA_PATH '$lake_data/', READ_ONLY)"
+    -cmd "ATTACH 'ducklake:sqlite:$session_copy' AS lake (DATA_PATH '$lake_data/', READ_ONLY)"
     -cmd "USE lake"
-    -cmd "SET allowed_directories = ['$lake_data/', '$bronze/', '$copy_dir/', '$spill/']"
+    -cmd "SET allowed_directories = ['$lake_data/', '$bronze/', '$spill/']"
     -cmd "SET enable_external_access = false"
     -cmd "SET lock_configuration = true"
 )
