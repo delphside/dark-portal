@@ -494,6 +494,45 @@ fn last_modified_in_the_hour_after_the_current_one_exits_75_as_a_gap() {
 }
 
 #[test]
+fn a_refresh_that_skips_the_hour_polls_until_it_comes_and_the_hour_is_a_gap() {
+    // Refreshes at 10:59:59 and then 12:00:01: hour 11 has none. Until the
+    // second, the snapshot is still hour 10's, which is polled; the second is
+    // the next hour's, so hour 11 is a gap and nothing is written for it.
+    let w = World::at("skipped-hour", AT_1135);
+    w.stub.token_ok(5);
+    w.stub.snapshot_answer(ok("2026-11-26T10:59:59Z", BODY), 2);
+    w.stub.snapshot_answer(ok("2026-11-26T12:00:01Z", BODY), 5);
+
+    let report = w.go();
+
+    assert_eq!(report.reason, "HOUR_IS_A_GAP", "{report:?}");
+    assert_eq!(exit_status(&report), ExitStatus::Blip);
+    assert_eq!(w.clock.slept().len(), 2, "polled until the second refresh");
+    assert!(!w.bronze("2026-11-26T11.parquet").exists());
+    assert!(!w.bronze("2026-11-26T12.parquet").exists());
+}
+
+#[test]
+fn a_second_refresh_inside_a_collected_hour_is_never_fetched() {
+    // Two refreshes inside hour 11: the run takes the first, and a rerun in the
+    // hour does nothing, so the hour holds one snapshot.
+    let w = World::at("two-refreshes", AT_1135);
+    w.stub.token_ok(5);
+    w.stub.snapshot_answer(ok("2026-11-26T11:05:00Z", BODY), 5);
+    assert_eq!(exit(&w.go()), 0);
+    let first = fs::read(w.bronze("2026-11-26T11.parquet")).unwrap();
+    let asked = w.stub.requests("GET") + w.stub.requests("POST");
+
+    w.stub.snapshot_answer(ok("2026-11-26T11:50:00Z", BODY), 5);
+    let report = w.go();
+
+    assert_eq!(exit(&report), 0);
+    assert_eq!(report.metadata["result"], "already collected");
+    assert_eq!(w.stub.requests("GET") + w.stub.requests("POST"), asked);
+    assert_eq!(fs::read(w.bronze("2026-11-26T11.parquet")).unwrap(), first);
+}
+
+#[test]
 fn last_modified_two_or_more_hours_ahead_exits_2() {
     let w = World::at("clock", AT_1135);
     w.stub.token_ok(5);
@@ -1165,6 +1204,8 @@ fn a_change_that_lasts_repeats_its_warning_every_hour() {
         ),
     ] {
         let w = World::at(name, at);
+        // The usual time is :30:00, so :50 is 20 minutes from it, both hours.
+        hold_hours_refreshed(&w, 8, ":30:00");
         w.stub.token_ok(5);
         let body = snapshot_of(&[listing_with_new_fields(1)]);
         w.stub.snapshot_answer(ok(modified, &body), 5);
@@ -1812,34 +1853,64 @@ fn text_beyond_the_longest_is_a_gap_and_the_longest_is_kept() {
     assert_eq!(report.metadata["value"], over);
 }
 
+/// Puts a bronze file of one listing for the hour named `hour`
+/// (`2026-11-26T10`) refreshed at `past` (`:mm:ss`) past it.
+fn hold_refreshed(w: &World, hour: &str, past: &str) {
+    fs::create_dir_all(bronze_dir(&w.config.data_dir)).unwrap();
+    let file = w.bronze(&format!("{hour}.parquet"));
+    Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&format!(
+            "COPY (SELECT 1 AS id, TIMESTAMPTZ '{hour}{past}Z' AS last_modified) \
+             TO '{}' (FORMAT PARQUET);",
+            file.display()
+        ))
+        .unwrap();
+}
+
+/// The `count` latest of the hours 03 to 10 of the day, each refreshed at
+/// `past` (`:mm:ss`).
+fn hold_hours_refreshed(w: &World, count: usize, past: &str) {
+    for n in (3..=10).rev().take(count) {
+        hold_refreshed(w, &format!("2026-11-26T{n:02}"), past);
+    }
+}
+
+/// A run at 11:35 that reads a snapshot last modified at `at`, after `held`
+/// hours refreshed at `past` (`:mm:ss`).
+fn collecting_refreshed(name: &str, held: usize, past: &str, at: &str) -> Report {
+    let w = World::at(name, AT_1135);
+    hold_hours_refreshed(&w, held, past);
+    w.stub.token_ok(5);
+    w.stub.snapshot_answer(ok(at, BODY), 5);
+    let report = w.go();
+    assert_eq!(exit(&report), 0, "{name}: {report:?}");
+    report
+}
+
 #[test]
-fn refresh_outside_the_expected_window_warns_with_the_time_past_the_hour() {
-    // From :20:00 to :45:00 both included is as expected.
+fn refresh_further_than_the_tolerance_from_the_usual_time_warns_and_exactly_it_does_not() {
+    // The usual time is :46:00, learned from 8 held hours; the tolerance is
+    // 10 minutes, and the warning is for more than that.
     for (name, at, past, moved) in [
-        ("refresh-early-edge", "2026-11-26T11:20:00Z", "20:00", false),
-        ("refresh-late-edge", "2026-11-26T11:45:00Z", "45:00", false),
-        ("refresh-usual", LM_11, "31:40", false),
-        ("refresh-early", "2026-11-26T11:19:59Z", "19:59", true),
-        ("refresh-late", "2026-11-26T11:45:01Z", "45:01", true),
-        ("refresh-on-the-hour", "2026-11-26T11:00:00Z", "00:00", true),
-        ("refresh-at-05-03", "2026-11-26T11:05:03Z", "05:03", true),
-        (
-            "refresh-at-the-last-second",
-            "2026-11-26T11:59:59Z",
-            "59:59",
-            true,
-        ),
+        ("usual", "2026-11-26T11:46:00Z", "46:00", false),
+        ("late-edge", "2026-11-26T11:56:00Z", "56:00", false),
+        ("early-edge", "2026-11-26T11:36:00Z", "36:00", false),
+        ("late", "2026-11-26T11:56:01Z", "56:01", true),
+        ("early", "2026-11-26T11:35:59Z", "35:59", true),
+        ("on-the-hour", "2026-11-26T11:00:00Z", "00:00", true),
+        ("spike-1", LM_11, "31:40", true),
     ] {
-        let (w, report) = collecting(name, at, BODY);
-        assert_eq!(exit(&report), 0, "{name}: {report:?}");
-        assert!(w.bronze("2026-11-26T11.parquet").exists(), "{name}");
+        let report = collecting_refreshed(&format!("refresh-{name}"), 8, ":46:00", at);
         assert_eq!(report.metadata["refresh_past_hour"], past, "{name}");
         if moved {
             assert_eq!(report.reason, "REFRESH_TIME_MOVED", "{name}");
             let warning = &report.warnings[0];
+            assert_eq!(warning.metadata["hour"], "2026-11-26T11", "{name}");
             assert_eq!(warning.metadata["refresh_past_hour"], past);
-            assert_eq!(warning.metadata["window_start"], "20:00");
-            assert_eq!(warning.metadata["window_end"], "45:00");
+            assert_eq!(warning.metadata["usual_refresh_past_hour"], "46:00");
+            assert_eq!(warning.metadata["hours_learned_from"], "8");
+            assert_eq!(warning.metadata["tolerance"], "10:00");
         } else {
             assert!(report.warnings.is_empty(), "{name}: {report:?}");
         }
@@ -1847,12 +1918,90 @@ fn refresh_outside_the_expected_window_warns_with_the_time_past_the_hour() {
 }
 
 #[test]
+fn a_usual_time_is_learned_only_from_the_least_history() {
+    // Five held hours learn nothing, so nothing warns; six do.
+    let report = collecting_refreshed("history-5", 5, ":46:00", "2026-11-26T11:10:00Z");
+    assert!(report.warnings.is_empty(), "{report:?}");
+    let report = collecting_refreshed("history-6", 6, ":46:00", "2026-11-26T11:10:00Z");
+    assert_eq!(report.reason, "REFRESH_TIME_MOVED", "{report:?}");
+    assert_eq!(report.warnings[0].metadata["hours_learned_from"], "6");
+    let report = collecting_refreshed("history-none", 0, ":46:00", "2026-11-26T11:10:00Z");
+    assert!(report.warnings.is_empty(), "{report:?}");
+}
+
+#[test]
+fn the_time_is_judged_on_the_circle_of_the_hour() {
+    // Usual :59:00; :01:00 is 2 minutes from it, not 58.
+    let report = collecting_refreshed("circle-near", 8, ":59:00", "2026-11-26T11:01:00Z");
+    assert!(
+        !warnings_of(&report).contains(&"REFRESH_TIME_MOVED"),
+        "{report:?}"
+    );
+    // :11:01 is 12 minutes and 1 second from it.
+    let report = collecting_refreshed("circle-far", 8, ":59:00", "2026-11-26T11:11:01Z");
+    assert!(
+        warnings_of(&report).contains(&"REFRESH_TIME_MOVED"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_usual_time_near_the_hour_boundary_warns_the_margin_itself_included() {
+    // The margin is 5 minutes either side of the hour's start.
+    for (name, past, near) in [
+        ("on-the-hour", ":00:00", true),
+        ("margin-after", ":05:00", true),
+        ("margin-before", ":55:00", true),
+        ("past-margin-after", ":05:01", false),
+        ("past-margin-before", ":54:59", false),
+        ("usual", ":46:00", false),
+    ] {
+        let at = format!("2026-11-26T11{past}Z");
+        let report = collecting_refreshed(&format!("boundary-{name}"), 8, past, &at);
+        if near {
+            assert_eq!(report.reason, "REFRESH_NEAR_HOUR_BOUNDARY", "{name}");
+            let warning = &report.warnings[0];
+            assert_eq!(
+                warning.metadata["usual_refresh_past_hour"],
+                &past[1..],
+                "{name}"
+            );
+            assert_eq!(warning.metadata["hours_learned_from"], "8");
+            assert_eq!(warning.metadata["margin"], "05:00");
+        } else {
+            assert!(report.warnings.is_empty(), "{name}: {report:?}");
+        }
+    }
+    // Too few hours to learn the usual time: no warning.
+    let report = collecting_refreshed("boundary-few", 5, ":00:00", "2026-11-26T11:00:00Z");
+    assert!(report.warnings.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_held_hour_whose_refresh_cannot_be_read_is_skipped_and_counted() {
+    let w = World::at("history-unreadable", AT_1135);
+    hold_hours_refreshed(&w, 7, ":46:00");
+    // Hour 10's file has no `last_modified`.
+    hold(&w, "2026-11-26T10", 1);
+    w.stub.token_ok(5);
+    w.stub.snapshot_answer(ok("2026-11-26T11:46:00Z", BODY), 5);
+    let report = w.go();
+    assert_eq!(exit(&report), 0, "{report:?}");
+    assert_eq!(report.metadata["refresh_history_unreadable"], "1");
+    assert!(report.warnings.is_empty(), "{report:?}");
+
+    let report = collecting_refreshed("history-readable", 8, ":46:00", "2026-11-26T11:46:00Z");
+    assert!(!report.metadata.contains_key("refresh_history_unreadable"));
+}
+
+#[test]
 fn every_warning_of_a_run_is_listed_on_its_report() {
     let w = World::at("warnings-listed", AT_1135);
+    hold_hours_refreshed(&w, 8, ":46:00");
     w.stub.token_ok(5);
     w.stub.snapshot_answer(ResponseTemplate::new(503), 1);
     let body = snapshot_of(&[listing_with_new_fields(1)]);
-    w.stub.snapshot_answer(ok("2026-11-26T11:50:00Z", &body), 1);
+    w.stub.snapshot_answer(ok("2026-11-26T11:58:00Z", &body), 1);
 
     let report = w.go();
 

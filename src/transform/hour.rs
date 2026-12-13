@@ -273,6 +273,20 @@ fn write(
             "recording a gap",
         )?;
     }
+    // A move of Blizzard's schedule is recorded once, in the hour's own
+    // transaction, so a retry or a rebuild records it once.
+    if let Some(found) = crate::collect::refresh::move_at(lake.connection(), data_dir, hour) {
+        lake.execute(
+            &format!(
+                "INSERT INTO reference.refresh_move VALUES ({market}, {}, {}, {}, {}, {now});",
+                at(found.hour),
+                found.past_hour.as_secs(),
+                found.usual.past_hour.as_secs(),
+                found.usual.hours
+            ),
+            "recording a move of the refresh time",
+        )?;
+    }
     lake.execute(
         &format!(
             "INSERT INTO meta.processed VALUES ({market}, {}, {}, {}, {now});",
