@@ -2,8 +2,9 @@
 //! 5.4.2 *The bucket*, `docs/5.4.2-storage-schema.md`).
 //!
 //! **What is pushed.** `daily/item_day.parquet`, `daily/item.parquet` and
-//! `daily/refresh_move.parquet`, copies of the export's, every run, since they are rewritten; and every bronze
-//! `*.parquet` file at its host path that the bucket does not yet hold.
+//! `daily/refresh_move.parquet`, copies of the export's, every run, since they
+//! are rewritten; and every bronze `*.parquet` file at its host path that the
+//! bucket does not yet hold.
 //!
 //! **What the bucket holds** is what `dp` has recorded as pushed, in
 //! `state/bucket-pushed.txt`: a first line naming the bucket (`DP_BUCKET`), then

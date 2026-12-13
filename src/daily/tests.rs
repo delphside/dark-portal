@@ -1106,7 +1106,7 @@ fn daily_re_exports_item_day_after_closing_so_the_export_holds_the_closed_day() 
 // ------------------------------------------------------------ the bucket
 
 #[test]
-fn daily_pushes_item_day_and_item_to_the_bucket() {
+fn daily_pushes_item_day_item_and_refresh_move_to_the_bucket() {
     // D25.4, O57, K2, BK: copies of the export's, equal to it; and each bronze
     // file at its host path.
     let mut w = world("daily-push");
