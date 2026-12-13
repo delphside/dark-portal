@@ -2679,6 +2679,18 @@ fn spill_folder(w: &World, name: &str, now: DateTime<Utc>, age: Duration) -> Pat
     folder
 }
 
+/// Puts a lock file in a spill folder and makes the folder as old as it was:
+/// a new file changes a folder's age.
+fn lock_file(folder: &Path, now: DateTime<Utc>, age: Duration) -> fs::File {
+    let lock = fs::File::create(folder.join(crate::adhoc::SESSION_LOCK)).unwrap();
+    let touched = std::time::SystemTime::from(now - ChronoDuration::from_std(age).unwrap());
+    fs::File::open(folder)
+        .unwrap()
+        .set_modified(touched)
+        .unwrap();
+    lock
+}
+
 /// A world with the three spill folders a night can find: two untouched for
 /// longer than a job lives (one named for this process's own pid beside another
 /// container's) and one touched since.
@@ -2805,6 +2817,37 @@ fn daily_removes_an_ad_hoc_sessions_spill_folder_a_kill_left_and_keeps_a_live_on
     assert!(!dead.exists());
     assert!(live.exists());
     assert_eq!(report.metadata["spill_folders_removed"], "1");
+}
+
+#[test]
+fn a_stale_ad_hoc_folder_is_kept_while_its_lock_is_held_and_removed_once_it_is_free() {
+    // A session that does not spill keeps its folder's age at its start, so a
+    // stale one may be running: `dp-adhoc` holds a lock on its file.
+    let w = world("daily-adhoc-lock");
+    let now: DateTime<Utc> = NOW.parse().unwrap();
+    let stale_age = DAILY_RUN_TIME_LIMIT + TEMPORARY_FILE_MARGIN;
+    let session = spill_folder(&w, "adhoc-aB3dE9", now, stale_age + secs(1));
+    let job = spill_folder(&w, "1-0123456789abcdef", now, stale_age + secs(1));
+    let lock = lock_file(&session, now, stale_age + secs(1));
+    lock.lock_shared().unwrap();
+    // A stale folder with a lock file nobody holds is a crash's.
+    let crashed = spill_folder(&w, "adhoc-cRaSh1", now, stale_age + secs(1));
+    drop(lock_file(&crashed, now, stale_age + secs(1)));
+
+    let report = go(&w);
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert!(session.exists(), "a held lock spares the session's folder");
+    assert!(!job.exists(), "a job's folder is told by its age alone");
+    assert!(!crashed.exists(), "a free lock is a crash's folder");
+    assert_eq!(report.metadata["spill_folders_removed"], "2");
+    assert_eq!(report.metadata["spill_folders_in_use"], "1");
+
+    // The session ends: its lock is released, and the folder, still stale, goes.
+    drop(lock);
+    let report = go(&w);
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert!(!session.exists());
+    assert_eq!(report.metadata["spill_folders_in_use"], "0");
 }
 
 #[test]

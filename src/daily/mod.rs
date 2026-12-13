@@ -311,7 +311,11 @@ impl Steps<'_> {
             Ok(cleared) => {
                 report = report
                     .with_metadata("temporary_files_removed", cleared.files.to_string())
-                    .with_metadata("spill_folders_removed", cleared.spill_folders.to_string());
+                    .with_metadata("spill_folders_removed", cleared.spill_folders.to_string())
+                    .with_metadata(
+                        "spill_folders_in_use",
+                        cleared.spill_folders_in_use.to_string(),
+                    );
             }
             Err(failure) => errors.push(carried(failure, "clearing temporary files")),
         }

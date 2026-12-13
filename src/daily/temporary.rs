@@ -17,7 +17,10 @@
 //! told by its age instead, by [`SPILL_STALE_AFTER`]: no job lives longer than
 //! the daily run time limit, so a folder nothing has touched for that and the
 //! temporary file margin was left by a run that is gone, and a running one's
-//! folder, which its job made, is younger.
+//! folder, which its job made, is younger. An ad hoc session's folder is
+//! older than that whenever the session is, since it need not spill, so the
+//! launcher holds a lock on a file in it while it runs ([`session_running`]);
+//! a stale one whose lock is free was left by a crash or a kill.
 
 use std::path::Path;
 use std::time::Duration;
@@ -135,18 +138,34 @@ pub(crate) struct Cleared {
     pub files: usize,
     /// DuckDB spill folders.
     pub spill_folders: usize,
+    /// Stale spill folders spared because an ad hoc session is running in
+    /// them.
+    pub spill_folders_in_use: usize,
+}
+
+/// Whether a spill folder is an ad hoc session's that is running: its lock
+/// file is held by the launcher, so it cannot be locked exclusively without
+/// waiting. A folder with no lock file, or whose lock is free, is a job's or
+/// one a crash or a kill left.
+fn session_running(folder: &Path) -> bool {
+    let Ok(lock) = std::fs::File::open(folder.join(crate::adhoc::SESSION_LOCK)) else {
+        return false;
+    };
+    matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 /// Removes the spill folders under `root` that nothing has touched since
-/// [`SPILL_STALE_AFTER`] before `now`; how many. A folder whose age cannot be
-/// read is left.
-fn clear_spill(root: &Path, now: DateTime<Utc>) -> Result<usize, Failure> {
+/// [`SPILL_STALE_AFTER`] before `now`, except a running ad hoc session's, which
+/// its lock spares ([`session_running`]): how many it removed, and how many it
+/// spared that were stale. A folder whose age cannot be read is left.
+fn clear_spill(root: &Path, now: DateTime<Utc>) -> Result<(usize, usize), Failure> {
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
         Err(e) => return Err(io_failure(&e, "reading the DuckDB spill folders")),
     };
     let mut removed = 0;
+    let mut spared = 0;
     for entry in entries.flatten() {
         let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
             continue;
@@ -156,19 +175,28 @@ fn clear_spill(root: &Path, now: DateTime<Utc>) -> Result<usize, Failure> {
         {
             continue;
         }
+        if session_running(&entry.path()) {
+            tracing::info!(
+                folder = %entry.file_name().to_string_lossy(),
+                "kept the spill folder of a running ad hoc session"
+            );
+            spared += 1;
+            continue;
+        }
         match std::fs::remove_dir_all(entry.path()) {
             Ok(()) => removed += 1,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(io_failure(&e, "removing a DuckDB spill folder")),
         }
     }
-    Ok(removed)
+    Ok((removed, spared))
 }
 
 /// Removes the stale temporary files of bronze's snapshots and items, the stale
 /// ones of the record of refused snapshots, and the
 /// stale DuckDB spill folders; how many of each.
 pub(crate) fn clear_stale(data_dir: &Path, now: DateTime<Utc>) -> Result<Cleared, Failure> {
+    let (spill_folders, spill_folders_in_use) = clear_spill(&scratch_dir(data_dir), now)?;
     Ok(Cleared {
         files: clear_in(&bronze_dir(data_dir), now, snapshot_writable_until)?
             + clear_in(&items_dir(data_dir), now, items_writable_until)?
@@ -178,6 +206,7 @@ pub(crate) fn clear_stale(data_dir: &Path, now: DateTime<Utc>) -> Result<Cleared
                 crate::adhoc::is_temporary,
                 now,
             )?,
-        spill_folders: clear_spill(&scratch_dir(data_dir), now)?,
+        spill_folders,
+        spill_folders_in_use,
     })
 }

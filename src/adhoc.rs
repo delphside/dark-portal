@@ -37,6 +37,11 @@ pub fn copy_path(data_dir: &Path) -> PathBuf {
     folder(data_dir).join("catalog.sqlite")
 }
 
+/// The lock file a session's spill folder holds, which `deploy/dp-adhoc`
+/// repeats: the launcher holds a shared `flock` on it while it runs, and the
+/// daily sweep spares a stale folder whose lock it cannot take.
+pub(crate) const SESSION_LOCK: &str = "session.lock";
+
 /// Whether `name`, in the copy's folder, is a temporary file of a run that was
 /// writing the copy.
 pub(crate) fn is_temporary(name: &str) -> bool {

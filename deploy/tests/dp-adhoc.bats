@@ -1,9 +1,10 @@
 #!/usr/bin/env bats
 # `deploy/dp-adhoc` with a docker that is a script: the limits it passes, the
 # read-only mounts, the session's own copy of the catalog it opens, and the clear
-# failures (docs/5.3.2 *An ad hoc session*). What only a real lake shows (DuckLake
-# attached READ_ONLY against the copy, a copy renamed over while a session is open, a runaway query stopped while the hourly
-# job carries on) is E5's.
+# failures (docs/5.3.2 *An ad hoc session*). What only a real lake shows
+# (DuckLake attached READ_ONLY against the copy, a copy renamed over while a
+# session is open, a runaway query stopped while the hourly job carries on) is
+# E5's.
 
 bats_require_minimum_version 1.5.0
 
@@ -29,6 +30,13 @@ case "$1" in
                 */duckdb-tmp/adhoc-*:*)
                     [ -d "${argument%%:*}" ] && echo "${argument%%:*}" > "$FAKE_SPILL"
                     [ -f "${argument%%:*}/catalog.sqlite" ] && cat "${argument%%:*}/catalog.sqlite" > "$FAKE_SESSION_COPY"
+                    # Whether the session's lock can be taken from outside: not,
+                    # while the launcher holds it.
+                    if flock -n -x "${argument%%:*}/session.lock" true; then
+                        echo free > "$FAKE_LOCK"
+                    else
+                        echo held > "$FAKE_LOCK"
+                    fi
                     ;;
             esac
         done
@@ -41,6 +49,8 @@ DOCKER
     cat > "$dir/bin/chown" <<'CHOWN'
 #!/usr/bin/env bash
 echo "$@" >> "$FAKE_CHOWN"
+# Fails every call, or only the nth (FAKE_CHOWN_FAIL_ON): the copy's is the second.
+[ -n "${FAKE_CHOWN_FAIL_ON:-}" ] && [ "$(wc -l < "$FAKE_CHOWN")" -eq "$FAKE_CHOWN_FAIL_ON" ] && exit 1
 exit "${FAKE_CHOWN_STATUS:-0}"
 CHOWN
     chmod +x "$dir/bin/chown"
@@ -52,7 +62,7 @@ exec /bin/cp "$@"
 CP
     chmod +x "$dir/bin/cp"
     export FAKE_CHOWN="$dir/chown" FAKE_LOG="$dir/log" FAKE_SPILL="$dir/spill"
-    export FAKE_SESSION_COPY="$dir/session-copy" FAKE_SHARED="$dir/data/lake/adhoc/catalog.sqlite"
+    export FAKE_LOCK="$dir/lock" FAKE_SESSION_COPY="$dir/session-copy" FAKE_SHARED="$dir/data/lake/adhoc/catalog.sqlite"
     export PATH="$dir/bin:$PATH"
     export DP_IMAGE=dp:test DP_ENV_FILE="$dir/test.env" DP_RUN_USER=1000:1000
     export DP_ADHOC_CONTAINER_MEMORY=3g DP_CONTAINER_MEMORY=2g DP_DATA_DIR="$dir/data"
@@ -188,6 +198,21 @@ adhoc() {
     [ "$(cat "$DP_DATA_DIR/lake/adhoc/catalog.sqlite")" = "the single copy" ]
 }
 
+@test "a failed chown of the catalog copy exits 2 with no container run and nothing left" {
+    FAKE_CHOWN_FAIL_ON=2 adhoc
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"cannot make the catalog copy"* ]]
+    [ ! -f "$FAKE_LOG" ]
+    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
+}
+
+@test "the session's lock is held while the container runs and gone with the folder after" {
+    adhoc
+    [ "$status" -eq 0 ]
+    [ "$(cat "$FAKE_LOCK")" = "held" ]
+    [ ! -e "$(cat "$FAKE_SPILL")" ]
+}
+
 @test "a failed copy of the catalog exits 2 naming the file, with no container run and nothing left" {
     FAKE_CP_STATUS=1 adhoc
     [ "$status" -eq 2 ]
@@ -260,6 +285,7 @@ adhoc() {
     ! grep -n "nice" "$BATS_TEST_DIRNAME/../dp-adhoc" | grep -v '^[0-9]*:#'
 }
 
-@test "the launcher takes no lock" {
-    ! grep -n "flock\|DP_LOCK_FILE\|dp.lock" "$BATS_TEST_DIRNAME/../dp-adhoc" | grep -v '^[0-9]*:#'
+@test "the launcher takes no VM-wide lock, only a shared one on its own session file" {
+    ! grep -n "DP_LOCK_FILE\|dp.lock\|flock -x" "$BATS_TEST_DIRNAME/../dp-adhoc" | grep -v '^[0-9]*:#'
+    grep -q 'flock -s 9' "$BATS_TEST_DIRNAME/../dp-adhoc"
 }
