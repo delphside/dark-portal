@@ -2423,18 +2423,24 @@ fn refreshing(name: &str, last: i64, past: impl Fn(i64) -> &'static str) -> Worl
     w
 }
 
-/// `reference.refresh_move`: hour, refresh seconds, usual seconds, hours
+/// `reference.refresh_move`: hour, kind, refresh seconds, usual seconds, hours
 /// learned from.
-fn refresh_moves(lake: &Lake) -> Vec<(Hour, u32, u32, u32)> {
+fn refresh_moves(lake: &Lake) -> Vec<(Hour, String, u32, u32, u32)> {
     lake.connection()
         .prepare(
-            "SELECT hour_number(hour), refresh_past_hour_seconds, \
+            "SELECT hour_number(hour), kind, refresh_past_hour_seconds, \
              usual_refresh_past_hour_seconds, hours_learned_from \
              FROM reference.refresh_move ORDER BY hour",
         )
         .unwrap()
         .query_map([], |row| {
-            Ok((Hour(row.get(0)?), row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                Hour(row.get(0)?),
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })
         .unwrap()
         .collect::<std::result::Result<_, _>>()
@@ -2442,12 +2448,13 @@ fn refresh_moves(lake: &Lake) -> Vec<(Hour, u32, u32, u32)> {
 }
 
 #[test]
-fn a_lasting_move_of_the_refresh_is_recorded_once_at_its_first_hour() {
+fn a_lasting_move_is_recorded_as_moved_and_ended_when_the_usual_time_follows_it() {
     // Hours 0 to 9 at :46:00, then hours 10 to 23 at :31:40. Hours 10 and 11
     // are both more than 10 minutes from the usual time before them, so the
     // move starts at hour 10 and is recorded when hour 11 is processed. The
-    // usual time follows (the median of the held hours reaches :38:50 at
-    // hour 20, 7:10 from :31:40), and the run of hours moved ends: one row.
+    // median of the held hours reaches :38:50 at hour 20, 7:10 from :31:40, so
+    // the hour is within the tolerance and the move ended there: two rows, and
+    // none for the hours between or after.
     let w = refreshing(
         "move-lasting",
         23,
@@ -2457,7 +2464,31 @@ fn a_lasting_move_of_the_refresh_is_recorded_once_at_its_first_hour() {
     assert_eq!(exit_status(&report), ExitStatus::Completed, "{report:?}");
     assert_eq!(
         refresh_moves(&w.open()),
-        [(h(10), 31 * 60 + 40, 46 * 60, 10)]
+        [
+            (h(10), "moved".to_owned(), 31 * 60 + 40, 46 * 60, 10),
+            (h(20), "ended".to_owned(), 31 * 60 + 40, 38 * 60 + 50, 20),
+        ]
+    );
+}
+
+#[test]
+fn a_move_that_returns_before_the_median_follows_is_recorded_as_moved_and_ended() {
+    // Five hours at :31:40 among :46:00, then back at :46:00 at hour 15, which
+    // the usual time (still :46:00) says is as expected: the move ended.
+    let w = refreshing("move-returns", 19, |n| {
+        if (10..15).contains(&n) {
+            "31:40"
+        } else {
+            "46:00"
+        }
+    });
+    assert_eq!(exit_status(&w.run()), ExitStatus::Completed);
+    assert_eq!(
+        refresh_moves(&w.open()),
+        [
+            (h(10), "moved".to_owned(), 31 * 60 + 40, 46 * 60, 10),
+            (h(15), "ended".to_owned(), 46 * 60, 46 * 60, 15),
+        ]
     );
 }
 
@@ -2504,8 +2535,25 @@ fn a_move_is_recorded_once_when_the_hours_are_processed_over_several_runs() {
         first.snapshot_modified(n, &[l(1, 100, 1)], Some(&modified));
     }
     assert_eq!(exit_status(&first.run()), ExitStatus::Completed);
-    assert_eq!(refresh_moves(&first.open()).len(), 1);
+    assert_eq!(refresh_moves(&first.open()).len(), 1, "moved, not ended");
     // The same hours in one run give the same row.
     assert_eq!(exit_status(&w.run()), ExitStatus::Completed);
     assert_eq!(refresh_moves(&w.open()), refresh_moves(&first.open()));
+}
+
+#[test]
+fn an_earlier_hour_whose_refresh_cannot_be_read_is_warned_of_by_the_hour_that_missed_it() {
+    let w = refreshing("move-unreadable", 6, |_| "46:00");
+    assert_eq!(exit_status(&w.run()), ExitStatus::Completed);
+    // An earlier hour's file is damaged, and the next hour is processed.
+    std::fs::write(bronze::path(&w.config.data_dir, h(3)), b"damaged").unwrap();
+    w.snapshot_modified(7, &[l(1, 100, 1)], Some("2026-11-20T07:46:00Z"));
+    let report = w.run();
+
+    assert_eq!(exit_status(&report), ExitStatus::Completed, "{report:?}");
+    assert_eq!(warned_of(&report), ["REFRESH_HISTORY_UNREADABLE"]);
+    let warning = &report.warnings[0].metadata;
+    assert_eq!(warning["hour"], "2026-11-20T07");
+    assert_eq!(warning["files"], "1");
+    assert!(!warning.contains_key("detail"));
 }

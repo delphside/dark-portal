@@ -1,8 +1,8 @@
 //! The push: bronze and the daily history to the bucket (K2, BK;
 //! 5.4.2 *The bucket*, `docs/5.4.2-storage-schema.md`).
 //!
-//! **What is pushed.** `daily/item_day.parquet` and `daily/item.parquet`, copies
-//! of the export's, every run, since they are rewritten; and every bronze
+//! **What is pushed.** `daily/item_day.parquet`, `daily/item.parquet` and
+//! `daily/refresh_move.parquet`, copies of the export's, every run, since they are rewritten; and every bronze
 //! `*.parquet` file at its host path that the bucket does not yet hold.
 //!
 //! **What the bucket holds** is what `dp` has recorded as pushed, in
@@ -40,11 +40,12 @@ use crate::error::{ErrorType, Report};
 use crate::export::{export_dir, place};
 use crate::settings::storage::{BUCKET_PUSH_ATTEMPTS, BUCKET_PUSH_TIMEOUT};
 
-/// The daily history's two files: the object each is pushed as, and the
+/// The daily history's three files: the object each is pushed as, and the
 /// export's file it is a copy of.
-const DAILY: [(&str, &str); 2] = [
+const DAILY: [(&str, &str); 3] = [
     ("daily/item_day.parquet", "item_day.parquet"),
     ("daily/item.parquet", "item.parquet"),
+    ("daily/refresh_move.parquet", "refresh_move.parquet"),
 ];
 
 /// The record of what was pushed.

@@ -1130,6 +1130,7 @@ fn daily_pushes_item_day_and_item_to_the_bucket() {
         [
             "daily/item_day.parquet",
             "daily/item.parquet",
+            "daily/refresh_move.parquet",
             "bronze/commodities/eu/2026-11-20T10.parquet",
             "bronze/items/2026-11-20T103600.parquet",
         ]
@@ -1141,8 +1142,12 @@ fn daily_pushes_item_day_and_item_to_the_bucket() {
         fs::read(export.join("item_day.parquet")).unwrap()
     );
     assert_eq!(held[1].1, fs::read(export.join("item.parquet")).unwrap());
-    assert_eq!(held[2].1, b"snapshot");
-    assert_eq!(report.metadata["objects_pushed"], "4");
+    assert_eq!(
+        held[2].1,
+        fs::read(export.join("refresh_move.parquet")).unwrap()
+    );
+    assert_eq!(held[3].1, b"snapshot");
+    assert_eq!(report.metadata["objects_pushed"], "5");
 }
 
 #[test]
@@ -1162,8 +1167,45 @@ fn daily_pushes_each_bronze_file_once_and_the_daily_files_every_run() {
         [
             "daily/item_day.parquet",
             "daily/item.parquet",
+            "daily/refresh_move.parquet",
             "bronze/commodities/eu/2026-11-20T11.parquet",
         ]
+    );
+}
+
+#[test]
+fn a_refused_refresh_move_is_that_objects_error_and_the_rest_are_pushed() {
+    // As item_day's and item's: its object is refused, the others are pushed,
+    // the day stays closed, and the next run pushes it again.
+    let mut w = world("daily-push-refresh-move-fails");
+    with_bucket(&mut w);
+    host_file(&w, KEPT_SNAPSHOT, b"snapshot");
+    let bucket = Bucket::default();
+    bucket.refusing("daily/refresh_move.parquet", ErrorType::Unexpected);
+    let report = go_at(&w, NOW, Some(&bucket));
+    assert_eq!(code(&report), 3, "{report:?}");
+    assert_eq!(report.errors.len(), 1);
+    assert_eq!(
+        report.errors[0].metadata["object"],
+        "daily/refresh_move.parquet"
+    );
+    assert_eq!(day_rows(&w).len(), 1);
+    assert_eq!(
+        bucket.objects(),
+        [
+            "daily/item_day.parquet",
+            "daily/item.parquet",
+            KEPT_SNAPSHOT
+        ]
+    );
+
+    bucket.accepting();
+    let report = go_at(&w, "2026-11-21T00:55:00Z", Some(&bucket));
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert!(
+        bucket
+            .objects()
+            .contains(&"daily/refresh_move.parquet".to_owned())
     );
 }
 
@@ -1223,9 +1265,9 @@ fn a_push_ends_where_the_bucket_cannot_be_reached_and_says_how_many_were_left() 
     let report = go_at(&w, NOW, Some(&bucket));
     assert_eq!(code(&report), 3, "{report:?}");
     assert_eq!(report.errors.len(), 1);
-    // The daily files come first: item_day is put, item is refused, and the
-    // four bronze files after it are left.
-    assert_eq!(report.errors[0].metadata["left"], "4");
+    // The daily files come first: item_day is put, item is refused, and
+    // refresh_move and the four bronze files after it are left.
+    assert_eq!(report.errors[0].metadata["left"], "5");
     assert_eq!(bucket.objects(), ["daily/item_day.parquet"]);
 }
 
@@ -1267,7 +1309,11 @@ fn daily_push_retries_a_blip_with_backoff_up_to_three_attempts() {
     );
     assert_eq!(
         bucket.objects(),
-        ["daily/item_day.parquet", "daily/item.parquet"]
+        [
+            "daily/item_day.parquet",
+            "daily/item.parquet",
+            "daily/refresh_move.parquet"
+        ]
     );
     assert_eq!(clock.slept(), [secs(30), secs(60)]);
     assert_eq!(
@@ -1314,7 +1360,7 @@ fn a_bucket_still_busy_after_its_attempts_ends_the_push_and_says_how_many_were_l
     assert_eq!(code(&report), 3, "{report:?}");
     assert_eq!(report.errors.len(), 1);
     assert_eq!(report.errors[0].metadata["attempts"], "3");
-    assert_eq!(report.errors[0].metadata["left"], "2");
+    assert_eq!(report.errors[0].metadata["left"], "3");
     assert_eq!(bucket.objects(), ["daily/item_day.parquet"]);
     assert_eq!(bucket.attempts.borrow().len(), 4);
 }
@@ -1352,7 +1398,7 @@ fn no_object_is_started_that_cannot_end_before_the_deadline() {
         [
             "daily/item_day.parquet",
             "daily/item.parquet",
-            "bronze/commodities/eu/2026-11-20T10.parquet"
+            "daily/refresh_move.parquet"
         ]
     );
     let left: Vec<_> = report
@@ -1361,7 +1407,7 @@ fn no_object_is_started_that_cannot_end_before_the_deadline() {
         .filter(|e| e.reason == "DAILY_LEFT_FOR_NEXT_RUN")
         .collect();
     assert_eq!(left[0].metadata["doing"], "pushing to the bucket");
-    assert_eq!(left[0].metadata["left"], "3");
+    assert_eq!(left[0].metadata["left"], "4");
     // The lake's deletions, started after it, are left too.
     assert!(
         left.iter()
@@ -1373,7 +1419,7 @@ fn no_object_is_started_that_cannot_end_before_the_deadline() {
     bucket.forget();
     let report = go_at(&w, "2026-11-21T00:55:00Z", Some(&bucket));
     assert_eq!(code(&report), 0, "{report:?}");
-    assert_eq!(bucket.objects().len(), 2 + 3);
+    assert_eq!(bucket.objects().len(), 3 + 4);
     assert_eq!(day_rows(&w).len(), 1);
 }
 
@@ -2218,6 +2264,7 @@ fn daily_pushes_through_the_bucket_transport_and_never_names_the_access() {
         [
             "/p/par-secret/o/daily/item_day.parquet",
             "/p/par-secret/o/daily/item.parquet",
+            "/p/par-secret/o/daily/refresh_move.parquet",
             "/p/par-secret/o/bronze/commodities/eu/2026-11-20T10.parquet",
         ]
     );

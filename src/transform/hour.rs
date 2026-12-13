@@ -80,6 +80,8 @@ pub struct HourSummary {
     pub unknown_time_left: Vec<(String, u64)>,
     /// The snapshot's `last-modified`.
     pub last_modified: Option<DateTime<Utc>>,
+    /// What of the earlier hours' refresh times could not be read.
+    pub refresh_unread: crate::collect::refresh::Unread,
 }
 
 fn at(hour: Hour) -> String {
@@ -189,8 +191,10 @@ pub fn process(
     hook: Hook,
 ) -> Result<HourSummary, Failure> {
     let staged = stage(lake, data_dir, hour)?;
+    // Read before the transaction: a file that cannot be read would abort it.
+    let judged = crate::collect::refresh::judge(lake.connection(), data_dir, hour);
     lake.begin()?;
-    match write(lake, data_dir, clock, hour, previous, hook) {
+    match write(lake, data_dir, clock, hour, previous, hook, judged) {
         Ok(summary) => match lake.commit() {
             Ok(()) => Ok(HourSummary {
                 unknown_time_left: staged.unknown_time_left,
@@ -216,6 +220,7 @@ fn write(
     hour: Hour,
     previous: Option<Hour>,
     hook: Hook,
+    judged: crate::collect::refresh::Judged,
 ) -> Result<HourSummary, Failure> {
     let span = match previous {
         None => None,
@@ -273,16 +278,17 @@ fn write(
             "recording a gap",
         )?;
     }
-    // A move of Blizzard's schedule is recorded once, in the hour's own
-    // transaction, so a retry or a rebuild records it once.
-    if let Some(found) = crate::collect::refresh::move_at(lake.connection(), data_dir, hour) {
+    // A move of Blizzard's schedule, or its end, is recorded once, in the
+    // hour's own transaction, so a retry or a rebuild records it once.
+    if let Some(change) = judged.change {
         lake.execute(
             &format!(
-                "INSERT INTO reference.refresh_move VALUES ({market}, {}, {}, {}, {}, {now});",
-                at(found.hour),
-                found.past_hour.as_secs(),
-                found.usual.past_hour.as_secs(),
-                found.usual.hours
+                "INSERT INTO reference.refresh_move VALUES ({market}, {}, '{}', {}, {}, {}, {now});",
+                at(change.hour),
+                change.kind.as_str(),
+                change.past_hour.as_secs(),
+                change.usual.past_hour.as_secs(),
+                change.usual.hours
             ),
             "recording a move of the refresh time",
         )?;
@@ -308,5 +314,6 @@ fn write(
         warnings,
         unknown_time_left: Vec::new(),
         last_modified: None,
+        refresh_unread: judged.unread,
     })
 }
