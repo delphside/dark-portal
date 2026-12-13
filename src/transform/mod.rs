@@ -320,6 +320,9 @@ fn hour_reports(summary: &HourSummary, before: Option<DateTime<Utc>>) -> Vec<Rep
             .with_metadata("listings", listings.to_string()),
         );
     }
+    if let Some(unread) = summary.refresh_unread.warning(&hour) {
+        reports.push(unread);
+    }
     // Only between consecutive held hours: a missed hour is `HOUR_MISSED`'s.
     if let (Some(now), Some(before), Some(1)) = (summary.last_modified, before, summary.span) {
         let between = (now - before).to_std().unwrap_or_default();

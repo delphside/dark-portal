@@ -1245,8 +1245,23 @@ fn the_collected_log_line_names_the_hour_as_the_reports_do() {
     assert!(!line.contains(".parquet"), "{line}");
 }
 
-/// Puts a bronze file of `listings` rows for the hour named `hour` (`2026-11-26T10`).
+/// Puts a bronze file of `listings` rows for the hour named `hour`
+/// (`2026-11-26T10`), refreshed at :46:00.
 fn hold(w: &World, hour: &str, listings: u64) {
+    fs::create_dir_all(bronze_dir(&w.config.data_dir)).unwrap();
+    let file = w.bronze(&format!("{hour}.parquet"));
+    Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&format!(
+            "COPY (SELECT range AS id, TIMESTAMPTZ '{hour}:46:00Z' AS last_modified \
+             FROM range({listings})) TO '{}' (FORMAT PARQUET);",
+            file.display()
+        ))
+        .unwrap();
+}
+
+/// As [`hold`], the file lacking the column the refresh time is read from.
+fn hold_without_refresh(w: &World, hour: &str, listings: u64) {
     fs::create_dir_all(bronze_dir(&w.config.data_dir)).unwrap();
     let file = w.bronze(&format!("{hour}.parquet"));
     Connection::open_in_memory()
@@ -1350,8 +1365,12 @@ fn an_unreadable_latest_file_falls_back_to_the_one_before_with_a_warning() {
     fs::write(w.bronze("2026-11-26T10.parquet"), "not parquet").unwrap();
     let report = collect_hour(&w, "unreadable-previous-run", 11, 6);
     assert_eq!(exit(&report), 0, "{report:?}");
-    assert_eq!(warnings_of(&report), ["PREVIOUS_HOUR_UNREADABLE"]);
-    let warning = &report.warnings[0].metadata;
+    // The damaged file is also a refresh time that could not be read.
+    assert_eq!(
+        warnings_of(&report),
+        ["REFRESH_HISTORY_UNREADABLE", "PREVIOUS_HOUR_UNREADABLE"]
+    );
+    let warning = &report.warnings[1].metadata;
     assert_eq!(warning["file"], "2026-11-26T10.parquet");
     assert_eq!(warning["compared_with"], "2026-11-26T08");
 
@@ -1372,7 +1391,10 @@ fn with_no_readable_earlier_file_there_is_no_yardstick() {
     fs::write(w.bronze("2026-11-26T10.parquet"), "not parquet").unwrap();
     let report = collect_hour(&w, "none-readable-run", 11, 1);
     assert_eq!(exit(&report), 0, "{report:?}");
-    assert_eq!(warnings_of(&report), ["PREVIOUS_HOUR_UNREADABLE"]);
+    assert_eq!(
+        warnings_of(&report),
+        ["REFRESH_HISTORY_UNREADABLE", "PREVIOUS_HOUR_UNREADABLE"]
+    );
 }
 
 #[test]
@@ -1978,20 +2000,64 @@ fn a_usual_time_near_the_hour_boundary_warns_the_margin_itself_included() {
 }
 
 #[test]
-fn a_held_hour_whose_refresh_cannot_be_read_is_skipped_and_counted() {
+fn a_held_hour_whose_refresh_cannot_be_read_is_skipped_and_warned_of() {
     let w = World::at("history-unreadable", AT_1135);
     hold_hours_refreshed(&w, 7, ":46:00");
     // Hour 10's file has no `last_modified`.
-    hold(&w, "2026-11-26T10", 1);
+    hold_without_refresh(&w, "2026-11-26T10", 1);
     w.stub.token_ok(5);
     w.stub.snapshot_answer(ok("2026-11-26T11:46:00Z", BODY), 5);
     let report = w.go();
     assert_eq!(exit(&report), 0, "{report:?}");
-    assert_eq!(report.metadata["refresh_history_unreadable"], "1");
-    assert!(report.warnings.is_empty(), "{report:?}");
+    assert!(
+        warnings_of(&report).contains(&"REFRESH_HISTORY_UNREADABLE"),
+        "{report:?}"
+    );
+    let warning = report
+        .warnings
+        .iter()
+        .find(|w| w.reason == "REFRESH_HISTORY_UNREADABLE")
+        .unwrap();
+    assert_eq!(warning.metadata["hour"], "2026-11-26T11");
+    assert_eq!(warning.metadata["files"], "1");
+    assert!(!warning.metadata.contains_key("detail"));
 
     let report = collecting_refreshed("history-readable", 8, ":46:00", "2026-11-26T11:46:00Z");
-    assert!(!report.metadata.contains_key("refresh_history_unreadable"));
+    assert!(report.warnings.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_bronze_folder_or_duckdb_that_cannot_be_read_is_warned_of_not_hidden() {
+    let w = World::at("history-unlistable", AT_1135);
+    let hour = Hour::containing("2026-11-26T11:35:00Z".parse().unwrap());
+    // `bronze/commodities/eu` is a file, not a folder.
+    fs::create_dir_all(w.config.data_dir.join("bronze/commodities")).unwrap();
+    fs::write(w.config.data_dir.join("bronze/commodities/eu"), b"").unwrap();
+    let found = super::refresh::warnings(
+        &w.config.data_dir,
+        hour,
+        "2026-11-26T11",
+        std::time::Duration::from_secs(46 * 60),
+    );
+    let [warning] = found.warnings.as_slice() else {
+        panic!("one warning: {:?}", found.warnings);
+    };
+    assert_eq!(warning.reason, "REFRESH_HISTORY_UNREADABLE");
+    assert_eq!(warning.metadata["files"], "0");
+    assert!(warning.metadata.contains_key("detail"), "{warning:?}");
+
+    let found = super::refresh::warnings_with(
+        || duckdb::Connection::open("/nonexistent-dir/x.db"),
+        &w.config.data_dir,
+        hour,
+        "2026-11-26T11",
+        std::time::Duration::from_secs(46 * 60),
+    );
+    let [warning] = found.warnings.as_slice() else {
+        panic!("one warning: {:?}", found.warnings);
+    };
+    assert_eq!(warning.reason, "REFRESH_HISTORY_UNREADABLE");
+    assert!(warning.metadata["detail"].starts_with("DuckDB could not be opened"));
 }
 
 #[test]

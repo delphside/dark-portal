@@ -246,13 +246,9 @@ fn collect(
         report = report.with_metadata("retries", retries.to_string());
     }
     if let Some(snapshot) = found {
-        let past = refresh_past_hour(snapshot.last_modified);
+        let past = refresh::past_hour(snapshot.last_modified);
         report = report.with_metadata("refresh_past_hour", clock_text(past));
         let found = refresh::warnings(&config.data_dir, hour, &hour_text, past);
-        if found.unreadable > 0 {
-            report =
-                report.with_metadata("refresh_history_unreadable", found.unreadable.to_string());
-        }
         warnings.extend(found.warnings);
         warnings.extend(snapshot.size_warnings.iter().cloned());
         if !snapshot.unknown_fields.is_empty() {
@@ -263,14 +259,6 @@ fn collect(
         warning.log();
     }
     Ok(warned(report, warnings))
-}
-
-/// How long past its hour a `last-modified` is.
-fn refresh_past_hour(last_modified: DateTime<Utc>) -> std::time::Duration {
-    let hour = Hour::containing(last_modified);
-    (last_modified - hour.start().expect("an hour in range"))
-        .to_std()
-        .unwrap_or_default()
 }
 
 /// A time past the hour as `mm:ss`.

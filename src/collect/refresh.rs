@@ -1,12 +1,13 @@
-//! The usual refresh time and the warning that an hour's refresh is far from
-//! it (5.2.1 *When Blizzard's response changes*,
-//! `docs/5.2.1-collection.md`).
+//! The usual refresh time, the warnings that an hour's refresh is far from it
+//! or that it is near the hour's start, and the moves of the schedule
+//! (5.2.1 *When Blizzard's response changes*, `docs/5.2.1-collection.md`).
 //!
 //! The usual refresh time is learned from the refresh times bronze already
-//! holds, the one place the rule lives: `dp collect` raises the warning, and
-//! reads the held hours' `last_modified` where it reads the earlier hours'
-//! sizes. Times past the hour are on a circle of one hour, so :59 and :01 are
-//! two minutes apart.
+//! holds, and this module is the one place the rule lives. `dp collect` calls
+//! [`warnings`], which reopens the held hours' files to read their
+//! `last_modified`; `dp transform` calls [`judge`] for each hour it processes,
+//! with the lake's connection, and records what it finds. Times past the hour
+//! are on a circle of one hour, so :59 and :01 are two minutes apart.
 
 use std::path::Path;
 use std::time::Duration;
@@ -19,6 +20,8 @@ use crate::settings::collection::{
     REFRESH_TIME_TOLERANCE,
 };
 use crate::types::Hour;
+
+use chrono::{DateTime, Utc};
 
 use super::clock_text;
 use super::snapshot::last_modified_of;
@@ -100,22 +103,58 @@ pub(crate) fn near_boundary(usual: &Usual) -> bool {
     distance(usual.past_hour, Duration::ZERO) <= REFRESH_BOUNDARY_MARGIN
 }
 
+/// What of the held hours' refresh times could not be read, for the
+/// warning `REFRESH_HISTORY_UNREADABLE`: the time is then learned from fewer
+/// hours, or none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unread {
+    /// The held hours' files that could not be read.
+    pub files: usize,
+    /// Why nothing could be read at all: bronze's folder, or DuckDB.
+    pub detail: Option<String>,
+}
+
+impl Unread {
+    /// The warning for the hour `hour_label`, where anything was unread.
+    pub(crate) fn warning(&self, hour_label: &str) -> Option<Report> {
+        if self.files == 0 && self.detail.is_none() {
+            return None;
+        }
+        let report = Report::warning(
+            "REFRESH_HISTORY_UNREADABLE",
+            "The refresh times of earlier hours could not all be read, so the usual refresh time was learned from fewer hours, or none.",
+        )
+        .with_metadata("hour", hour_label)
+        .with_metadata("files", self.files.to_string());
+        Some(match &self.detail {
+            Some(detail) => report.with_metadata("detail", detail),
+            None => report,
+        })
+    }
+}
+
 /// What the held hours before an hour say of the refresh time.
 struct Held {
     /// The held hours before the hour, the latest first, as many as the
-    /// *refresh time history* and two more ([`move_at`] looks two hours back),
+    /// *refresh time history* and two more ([`judge`] looks two hours back),
     /// each with its refresh time past the hour. A file that cannot be read
     /// gives none, so the time is learned from fewer hours.
     hours: Vec<(Hour, Duration)>,
-    /// How many of those files could not be read.
-    unreadable: usize,
+    /// What could not be read.
+    unread: Unread,
 }
 
 impl Held {
     fn read(connection: &Connection, data_dir: &Path, hour: Hour) -> Held {
-        let held = crate::transform::bronze::hours(data_dir).unwrap_or_default();
+        let mut unread = Unread::default();
+        let held = crate::transform::bronze::hours(data_dir).unwrap_or_else(|failure| {
+            unread.detail = Some(match failure {
+                crate::collect::failure::Failure::Stop(report) => report.message,
+                _ => "bronze's folder could not be read".to_owned(),
+            });
+            Vec::new()
+        });
         let mut hours = Vec::new();
-        let mut unreadable = 0;
         for held in held
             .into_iter()
             .filter(|h| *h < hour)
@@ -124,10 +163,10 @@ impl Held {
         {
             match refresh_of(connection, data_dir, held) {
                 Some(past) => hours.push((held, past)),
-                None => unreadable += 1,
+                None => unread.files += 1,
             }
         }
-        Held { hours, unreadable }
+        Held { hours, unread }
     }
 
     /// The usual refresh time of the hours held before the `skip`th latest of
@@ -154,33 +193,57 @@ impl Held {
     }
 }
 
+/// How long past its hour a `last-modified` is: the one place a refresh time
+/// is taken, for the run's report and for the held hours.
+pub(crate) fn past_hour(last_modified: DateTime<Utc>) -> Duration {
+    let hour = Hour::containing(last_modified);
+    (last_modified - hour.start().expect("an hour in range"))
+        .to_std()
+        .unwrap_or_default()
+}
+
 /// The time past its hour of the refresh an hour's bronze file holds; `None`
 /// where the file is not there or cannot be read.
-pub(crate) fn refresh_of(connection: &Connection, data_dir: &Path, hour: Hour) -> Option<Duration> {
+fn refresh_of(connection: &Connection, data_dir: &Path, hour: Hour) -> Option<Duration> {
     let file = crate::transform::bronze::path(data_dir, hour);
-    let modified = last_modified_of(connection, &file).ok()??;
-    (modified - hour.start()?).to_std().ok()
+    last_modified_of(connection, &file).ok()?.map(past_hour)
 }
 
 /// What `dp collect` finds of the refresh time for the hour just collected.
 pub(crate) struct Found {
-    /// `REFRESH_TIME_MOVED` and `REFRESH_NEAR_HOUR_BOUNDARY`, where they apply.
+    /// `REFRESH_TIME_MOVED`, `REFRESH_NEAR_HOUR_BOUNDARY` and
+    /// `REFRESH_HISTORY_UNREADABLE`, where they apply.
     pub(crate) warnings: Vec<Report>,
-    /// The held hours' files that could not be read.
-    pub(crate) unreadable: usize,
 }
 
 /// The warnings of the hour `hour_label`, refreshed at `past` past it, which
 /// has just been collected: `REFRESH_TIME_MOVED` where it is further than the
 /// tolerance from the usual refresh time of the hours held before `hour`, and
 /// `REFRESH_NEAR_HOUR_BOUNDARY` where that usual time is near the hour's start.
-/// None where there are too few held hours to learn it from.
+/// None of those where there are too few held hours to learn it from.
 pub(crate) fn warnings(data_dir: &Path, hour: Hour, hour_label: &str, past: Duration) -> Found {
-    let Ok(connection) = Connection::open_in_memory() else {
-        return Found {
-            warnings: Vec::new(),
-            unreadable: 0,
-        };
+    warnings_with(Connection::open_in_memory, data_dir, hour, hour_label, past)
+}
+
+/// [`warnings`], DuckDB opened by `open`.
+pub(super) fn warnings_with(
+    open: impl FnOnce() -> duckdb::Result<Connection>,
+    data_dir: &Path,
+    hour: Hour,
+    hour_label: &str,
+    past: Duration,
+) -> Found {
+    let connection = match open() {
+        Ok(connection) => connection,
+        Err(e) => {
+            let unread = Unread {
+                files: 0,
+                detail: Some(format!("DuckDB could not be opened: {e}")),
+            };
+            return Found {
+                warnings: unread.warning(hour_label).into_iter().collect(),
+            };
+        }
     };
     let held = Held::read(&connection, data_dir, hour);
     let mut reports = Vec::new();
@@ -192,43 +255,87 @@ pub(crate) fn warnings(data_dir: &Path, hour: Hour, hour_label: &str, past: Dura
             reports.push(near_hour_boundary(hour_label, &usual));
         }
     }
-    Found {
-        warnings: reports,
-        unreadable: held.unreadable,
+    reports.extend(held.unread.warning(hour_label));
+    Found { warnings: reports }
+}
+
+/// What a move of the schedule did at an hour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    /// A run of hours refreshed further than the tolerance from the usual time
+    /// began.
+    Moved,
+    /// A run that was recorded as moved ended.
+    Ended,
+}
+
+impl ChangeKind {
+    /// The `kind` of `reference.refresh_move`.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ChangeKind::Moved => "moved",
+            ChangeKind::Ended => "ended",
+        }
     }
 }
 
-/// A move of the schedule: the first hour of a run of hours refreshed further
-/// than the tolerance from the usual time, which is the usual time before it.
+/// A row of `reference.refresh_move`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Move {
-    /// The first hour of the run.
+pub(crate) struct Change {
+    pub(crate) kind: ChangeKind,
+    /// `Moved`: the first hour of the run. `Ended`: the first hour back within
+    /// the tolerance.
     pub(crate) hour: Hour,
-    /// The hour's refresh time past the hour.
+    /// That hour's refresh time past the hour.
     pub(crate) past_hour: Duration,
-    /// The usual time it moved from.
+    /// `Moved`: the usual time it moved from. `Ended`: the usual time now.
     pub(crate) usual: Usual,
 }
 
-/// The move that `hour`, the hour being processed, confirms: it and the held
-/// hour before it are both refreshed further than the tolerance from the usual
-/// time before each, and the held hour before those was not. A move is the
-/// first of such a run of two or more hours, so one odd hour only warns; a run
-/// ends at the first hour back within the tolerance, by which the usual time
-/// has followed, and a longer run is recorded once. Judged from bronze alone,
-/// so a rebuild of the lake finds the same moves.
-pub(crate) fn move_at(connection: &Connection, data_dir: &Path, hour: Hour) -> Option<Move> {
-    let own = refresh_of(connection, data_dir, hour)?;
+/// What judging an hour found.
+pub(crate) struct Judged {
+    /// The row to record, where the hour confirms a move or ends one.
+    pub(crate) change: Option<Change>,
+    /// What of the history could not be read.
+    pub(crate) unread: Unread,
+}
+
+/// The change `hour`, the hour being processed, makes to the record of
+/// moves, judged from bronze alone, so a rebuild of the lake finds the same.
+///
+/// A move is a run of two or more hours in a row, each further than the
+/// tolerance from the usual time before it, so one odd hour only warns. It is
+/// recorded as `Moved`, at its first hour, when its second is processed. It
+/// ends at the first hour back within the tolerance of the usual time, either
+/// because the schedule returned or because the usual time has followed it, and
+/// that hour is recorded as `Ended`, once. A run of one hour has no row.
+pub(crate) fn judge(connection: &Connection, data_dir: &Path, hour: Hour) -> Judged {
     let held = Held::read(connection, data_dir, hour);
-    if !moved(own, &held.usual_after(0)?) || !held.moved_at(0) || held.moved_at(1) {
-        return None;
+    let change = refresh_of(connection, data_dir, hour).and_then(|own| {
+        let usual = held.usual_after(0)?;
+        if moved(own, &usual) {
+            if !held.moved_at(0) || held.moved_at(1) {
+                return None;
+            }
+            let (first, past_hour) = *held.hours.first()?;
+            return Some(Change {
+                kind: ChangeKind::Moved,
+                hour: first,
+                past_hour,
+                usual: held.usual_after(1)?,
+            });
+        }
+        (held.moved_at(0) && held.moved_at(1)).then_some(Change {
+            kind: ChangeKind::Ended,
+            hour,
+            past_hour: own,
+            usual,
+        })
+    });
+    Judged {
+        change,
+        unread: held.unread,
     }
-    let (first, past_hour) = *held.hours.first()?;
-    Some(Move {
-        hour: first,
-        past_hour,
-        usual: held.usual_after(1)?,
-    })
 }
 
 fn time_moved(hour_label: &str, past: Duration, usual: &Usual) -> Report {
