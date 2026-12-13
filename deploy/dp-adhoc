@@ -27,14 +27,14 @@
 # capabilities. Inside, DuckDB's `memory_limit` and `threads` come from
 # DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS, so it spills before the hard cap.
 # `SET` cannot change them (`lock_configuration`). Once the lake is attached,
-# DuckDB's external access is turned off, so a query reads only the lake's
-# data, bronze and the spill folder (which holds the session's copy of the
-# catalog), writes only the spill folder and loads no new extension
-# (`allowed_directories`, `enable_external_access`); it can still attach an in-memory database or a
-# file in those folders. These are a first line only: `.open` starts a fresh
-# database without them and `.shell` runs outside DuckDB, so the container's
-# bounds are the ones that hold (the owner's decisions of 2026-12-10). `-safe`
-# would refuse the extensions the lake needs.
+# DuckDB's external access is turned off, so a query reads only the lake's data,
+# bronze and the spill folder (which holds the session's copy of the catalog),
+# writes only the spill folder and loads no new extension
+# (`allowed_directories`, `enable_external_access`); it can still attach an
+# in-memory database or a file in those folders. These are a first line only:
+# `.open` starts a fresh database without them and `.shell` runs outside DuckDB,
+# so the container's bounds are the ones that hold (the owner's decisions of
+# 2026-12-10). `-safe` would refuse the extensions the lake needs.
 #
 # The one thing the session writes is its spill folder, `adhoc-XXXXXX` under
 # the data folder's `state/duckdb-tmp/` (where the jobs' spill folders are),
@@ -50,8 +50,8 @@
 # script cannot share.
 #
 # It reads DP_IMAGE, DP_ENV_FILE (for the environment's name), DP_RUN_USER,
-# DP_ADHOC_CONTAINER_MEMORY, DP_DATA_DIR, DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS
-# (docs/5.4.1). It needs `docker`.
+# DP_ADHOC_CONTAINER_MEMORY, DP_DATA_DIR, DP_ADHOC_MEMORY_LIMIT and
+# DP_ADHOC_THREADS (docs/5.4.1). It needs `docker`.
 #
 # Exits (programme docs/1.10 *What a script's exit status means*), where the
 # session's own 0, 1 (DuckDB's) and 130 (an interrupt's) pass through:
@@ -59,8 +59,9 @@
 #   2   stopped on a fundamental error: a setting needed is missing, there is
 #       no copy of the catalog yet, the spill root `state/duckdb-tmp` is
 #       missing, the spill folder cannot be made over to DP_RUN_USER (a failed
-#       chown), its lock cannot be taken, the catalog cannot be copied into it
-#       (a failed cp, such as a full disk) or made over, docker unable to run the container (its 125 to 127)
+#       chown), its lock cannot be made over or taken, the catalog cannot be
+#       copied into it (a failed cp, such as a full disk) or made over, docker
+#       unable to run the container (its 125 to 127)
 #   64  usage error
 #   70  unexpected error: any other exit status from the container, such as a
 #       kill's 137 or a 2
@@ -149,6 +150,7 @@ chown "$DP_RUN_USER" "$spill" || die 2 "cannot make the spill folder $spill over
 # stale folder whose lock it cannot take. The descriptor is inherited by the
 # docker client, so the lock outlives a killed launcher while the client does.
 exec 9> "$spill/session.lock"
+chown "$DP_RUN_USER" "$spill/session.lock" || die 2 "cannot make the session lock $spill/session.lock over to $DP_RUN_USER"
 flock -s 9 || die 2 "cannot lock $spill/session.lock"
 
 # The session's own copy of the catalog, in its spill folder.

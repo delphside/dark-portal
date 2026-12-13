@@ -1921,6 +1921,8 @@ fn refresh_further_than_the_tolerance_from_the_usual_time_warns_and_exactly_it_d
         ("late", "2026-11-26T11:56:01Z", "56:01", true),
         ("early", "2026-11-26T11:35:59Z", "35:59", true),
         ("on-the-hour", "2026-11-26T11:00:00Z", "00:00", true),
+        ("at-05-03", "2026-11-26T11:05:03Z", "05:03", true),
+        ("last-second", "2026-11-26T11:59:59Z", "59:59", true),
         ("spike-1", LM_11, "31:40", true),
     ] {
         let report = collecting_refreshed(&format!("refresh-{name}"), 8, ":46:00", at);
@@ -1947,8 +1949,79 @@ fn a_usual_time_is_learned_only_from_the_least_history() {
     let report = collecting_refreshed("history-6", 6, ":46:00", "2026-11-26T11:10:00Z");
     assert_eq!(report.reason, "REFRESH_TIME_MOVED", "{report:?}");
     assert_eq!(report.warnings[0].metadata["hours_learned_from"], "6");
-    let report = collecting_refreshed("history-none", 0, ":46:00", "2026-11-26T11:10:00Z");
-    assert!(report.warnings.is_empty(), "{report:?}");
+    // With nothing held there is no usual time, whatever the refresh: the
+    // times either side of the hour, among them.
+    for (at, past) in [
+        ("2026-11-26T11:10:00Z", "10:00"),
+        ("2026-11-26T11:00:00Z", "00:00"),
+        ("2026-11-26T11:59:59Z", "59:59"),
+    ] {
+        let report = collecting_refreshed(&format!("history-none-{past}"), 0, ":46:00", at);
+        assert_eq!(report.metadata["refresh_past_hour"], past);
+        assert!(report.warnings.is_empty(), "{past}: {report:?}");
+    }
+}
+
+/// The `count` held hours ending at 2026-11-26T10, oldest first, each as
+/// `past(i)` for its place `i` among them, 0 being the oldest.
+fn hold_run(w: &World, count: usize, past: impl Fn(usize) -> &'static str) {
+    let last: DateTime<Utc> = "2026-11-26T10:00:00Z".parse().unwrap();
+    for i in 0..count {
+        let at = last - chrono::Duration::hours((count - 1 - i) as i64);
+        hold_refreshed(w, &at.format("%Y-%m-%dT%H").to_string(), past(i));
+    }
+}
+
+#[test]
+fn the_usual_time_is_learned_from_the_last_24_held_hours_and_no_more() {
+    // 30 held hours. The 6 oldest are at :46:00 and are outside the history;
+    // of the 24 inside, the older 12 are at :20:00 and the later 12 at :46:00,
+    // so their median is half way, :33:00. A window of 25 takes one more :46:00
+    // and a window of 23 drops one :20:00: either gives :46:00.
+    let w = World::at("history-window", AT_1135);
+    hold_run(&w, 30, |i| {
+        if (6..18).contains(&i) {
+            ":20:00"
+        } else {
+            ":46:00"
+        }
+    });
+    w.stub.token_ok(5);
+    w.stub.snapshot_answer(ok("2026-11-26T11:45:00Z", BODY), 5);
+    let report = w.go();
+    assert_eq!(report.reason, "REFRESH_TIME_MOVED", "{report:?}");
+    let warning = &report.warnings[0].metadata;
+    assert_eq!(warning["usual_refresh_past_hour"], "33:00");
+    assert_eq!(warning["hours_learned_from"], "24");
+}
+
+#[test]
+fn an_unreadable_file_among_the_last_24_lessens_the_count_and_no_older_hour_takes_its_place() {
+    // 28 held hours, the 4 oldest at :20:00 beyond the history. Of the 24 in
+    // it, one in the middle is unreadable, and of the 23 others 11 are at
+    // :20:00 and 12 at :46:00, whose median is :46:00. An older hour in its
+    // place would make 12 and 12, and :33:00.
+    let w = World::at("history-hole", AT_1135);
+    hold_run(&w, 28, |i| if i < 15 { ":20:00" } else { ":46:00" });
+    let last: DateTime<Utc> = "2026-11-26T10:00:00Z".parse().unwrap();
+    let hole_hour = last - chrono::Duration::hours(10);
+    hold_without_refresh(&w, &hole_hour.format("%Y-%m-%dT%H").to_string(), 1);
+    w.stub.token_ok(5);
+    w.stub.snapshot_answer(ok("2026-11-26T11:20:00Z", BODY), 5);
+    let report = w.go();
+    let moved = report
+        .warnings
+        .iter()
+        .find(|w| w.reason == "REFRESH_TIME_MOVED")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    assert_eq!(moved.metadata["usual_refresh_past_hour"], "46:00");
+    assert_eq!(moved.metadata["hours_learned_from"], "23");
+    let unread = report
+        .warnings
+        .iter()
+        .find(|w| w.reason == "REFRESH_HISTORY_UNREADABLE")
+        .unwrap();
+    assert_eq!(unread.metadata["files"], "1");
 }
 
 #[test]

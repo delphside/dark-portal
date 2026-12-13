@@ -145,13 +145,29 @@ pub(crate) struct Cleared {
 
 /// Whether a spill folder is an ad hoc session's that is running: its lock
 /// file is held by the launcher, so it cannot be locked exclusively without
-/// waiting. A folder with no lock file, or whose lock is free, is a job's or
-/// one a crash or a kill left.
+/// waiting. A folder with no lock file, or whose lock is granted, is a job's or
+/// one a crash or a kill left. It fails closed: any other error, such as a lock
+/// file that cannot be opened or a lock the system cannot give, leaves the
+/// folder as a running session's, and is logged.
 fn session_running(folder: &Path) -> bool {
-    let Ok(lock) = std::fs::File::open(folder.join(crate::adhoc::SESSION_LOCK)) else {
-        return false;
+    use std::fs::TryLockError;
+    let file = folder.join(crate::adhoc::SESSION_LOCK);
+    let lock = match std::fs::File::open(&file) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(e) => {
+            tracing::warn!(file = %file.display(), error = %e, "cannot open a spill folder's session lock, so the folder is kept");
+            return true;
+        }
     };
-    matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    match lock.try_lock() {
+        Ok(()) => false,
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(e)) => {
+            tracing::warn!(file = %file.display(), error = %e, "cannot try a spill folder's session lock, so the folder is kept");
+            true
+        }
+    }
 }
 
 /// Removes the spill folders under `root` that nothing has touched since
