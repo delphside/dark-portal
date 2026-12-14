@@ -12,7 +12,7 @@
 # The builder's compiler is the one `rust-toolchain.toml` pins, so the image
 # and CI build with the same one. Debian 12 is the builder's and the runtime's
 # alike, so the binary's glibc is the runtime's.
-FROM rust:1.100.0-slim-bookworm AS builder
+FROM rust:1.100.1-slim-bookworm AS builder
 
 # The bundled DuckDB compiles C++ and its build script wants `cc`/`c++`.
 RUN apt-get update \
