@@ -1,17 +1,20 @@
 # Sizing test
 
-The scripts for [#12](https://github.com/delphside/dark-portal/issues/12)'s
-large-volume test. They build a synthetic year of hourly commodity snapshots
-from real ones, run the hourly comparison over it, and time the collection,
-the comparison and three analysis queries at several memory limits and thread
-counts. The results set the production VM's size, the `memory_limit` and
-`threads` settings, and constraints on
-[#5](https://github.com/delphside/dark-portal/issues/5)'s design.
+The scripts for the large-volume test of
+[#12 *MAIN PROJECT: Production sizing*](https://github.com/delphside/dark-portal/issues/12).
+They build a synthetic year of hourly commodity snapshots from real ones, run
+the hourly comparison over it, and time the collection, the comparison and
+three analysis queries at several memory limits and thread counts. The results
+set the production VM's size, the `memory_limit` and `threads` settings, and
+constraints on the design in
+[#5 *MAIN PROJECT: Dark Portal v1*](https://github.com/delphside/dark-portal/issues/5).
 
 The scripts are test tooling, outside the image. The SQL is a prototype of the
 collection step and the hourly comparison, written to be timed;
-[#5](https://github.com/delphside/dark-portal/issues/5) designs the real ones
-and [#7](https://github.com/delphside/dark-portal/issues/7) builds them.
+[#5 *MAIN PROJECT: Dark Portal v1*](https://github.com/delphside/dark-portal/issues/5)
+designs the real ones and
+[#7 *#5 WP B Del 2 of 5: consumable profiles*](https://github.com/delphside/dark-portal/issues/7)
+builds them.
 
 *Bronze* is the snapshots as collected, one Parquet file an hour. *Silver* is
 the hourly comparison's output: the listings posted, sold, part-sold,
@@ -21,7 +24,7 @@ cancelled and expired between one snapshot and the next.
 
 ```mermaid
 flowchart TB
-  F["fetch.sh<br>4 real snapshots, about 4 hours"] --> C["calibrate.sh<br>listings gone, prices and IDs measured"]
+  F["fetch.sh<br>4 real snapshots"] --> C["calibrate.sh<br>listings gone, prices and IDs measured"]
   C --> G["generate.sh<br>52 weeks of hourly bronze"]
   G --> S["silver.sh<br>hourly comparison over the year"]
   S --> V{"validate.sh<br>within 10% of real?"}
@@ -31,13 +34,13 @@ flowchart TB
   T --> R["report.sh<br>results/report.md"]
 ```
 
-The times are estimates for the VM the test first ran on: 3 OCPU (Oracle's
-unit of CPU) and 18 GB.
+The times are estimates for the non-production VM before its shrink: 3 OCPU
+(Oracle's unit of CPU) and 18 GB.
 
 | Step | What it does | Time, estimated |
 | --- | --- | --- |
 | [`setup.sh`](setup.sh) | installs DuckDB 2.0.0 and GNU `time`, makes the folders | a minute |
-| [`fetch.sh`](fetch.sh) | fetches real commodity snapshots from Blizzard's API, with the client in `BLIZZARD_ENV`, until it has four, and loads each with the collection step | about 4 hours, unattended |
+| [`fetch.sh`](fetch.sh) | fetches real commodity snapshots from Blizzard's API, with the API client ID and secret in `BLIZZARD_ENV`, until it has four, and loads each with the collection step | about 4 hours, unattended |
 | [`calibrate.sh`](calibrate.sh) | runs the comparison over the pairs of real snapshots and measures the generator's inputs into `seed/`; removes the synthetic year and every result, the timings included | seconds |
 | [`generate.sh`](generate.sh) | the synthetic year in `bronze/week=NN/`, one file an hour | under an hour |
 | [`silver.sh`](silver.sh) | the comparison over every hour, into `silver/week=NN/` | under an hour |
@@ -105,7 +108,7 @@ Each is an environment variable.
 | `SIZING_START` | the synthetic year's first hour, a Monday | `2025-10-27 00:00:00` |
 | `SIZING_MAXOBJ` | the largest response, in bytes, the collection step accepts | 268435456 (256 MB) |
 | `DUCKDB` | the DuckDB binary | `bin/duckdb` under `SIZING_DATA` |
-| `BLIZZARD_ENV` | the file holding the Blizzard client, which `fetch.sh` reads | `/srv/dp/e5/blizzard.env` |
+| `BLIZZARD_ENV` | the file holding the Blizzard API client ID and secret, which `fetch.sh` reads | `/srv/dp/e5/blizzard.env` |
 | `MEMS` | the memory limits of the analysis queries, in GB | `4 8 12` |
 | `SMALL_MEMS` | the memory limits of `collect` and `compare`, in GB | `1 2 4` |
 | `THREADS` | the thread counts | `1 2` |
@@ -118,10 +121,11 @@ Each is an environment variable.
 ## Running it on the non-production VM
 
 Run it as `ubuntu`, which can drop the page cache. Through `sudo`, `ubuntu`
-can also read the Blizzard client of E5, the technical and load-testing
-environment. The VM has 2 OCPU and 12 GB, where a 12 GB limit leaves the
-system nothing, so each `all.sh` and `time.sh` on it runs with `MEMS="4 8"`,
-the two-pass run included.
+can also read the Blizzard API client of E5, the technical and load-testing
+environment. The VM has 2 OCPU and 12 GB
+([6.3.4](https://github.com/delphside/infrastructure/blob/main/docs/6.3.4-hosts.md)),
+where a 12 GB limit leaves the system nothing, so each `all.sh` and `time.sh`
+on it runs with `MEMS="4 8"`, the two-pass run included.
 
 The data goes to `SIZING_DATA`, `~/sizing-data` by default, and the paths
 in this section are at that default. It takes 20 to 40 GB at real volumes,
@@ -146,16 +150,23 @@ nohup ./fetch.sh >~/fetch.out 2>&1 &
 
 Once `fetch.sh` has exited, read the end of `~/sizing-data/seed/raw/fetch.log`:
 
-- `done: 4 snapshots`: run the block below;
+- `done: 4 snapshots`: run the following block;
 - anything else: `~/fetch.out` says why; run `fetch.sh` again, which keeps the
   snapshots it has.
 
+If `calibrate.sh` stops for too few pairs, `./fetch.sh 6` fetches two more;
+the `&&` keeps `all.sh` from starting after a failed calibration.
+
 ```bash
-./calibrate.sh
-MEMS="4 8" nohup ./all.sh >~/sizing.out 2>&1 &
+./calibrate.sh && MEMS="4 8" nohup ./all.sh >~/sizing.out 2>&1 &
 ```
 
-If `calibrate.sh` stops for too few pairs, `./fetch.sh 6` fetches two more.
+For the two-pass run, put `REPEATS=1` before `MEMS="4 8"` in the block; when
+`all.sh` ends and its report is with Claude, add the second and third repeats:
+
+```bash
+MEMS="4 8" ./time.sh && ./report.sh
+```
 
 After starting `all.sh`:
 
