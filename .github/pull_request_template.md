@@ -71,7 +71,8 @@ write *Nothing*.
 ## Review
 
 <!--
-Owed: list what the owner is to check.
+Owed (the default): list what the owner is to check. Not owed: open with
+`No review owed:` and the reason.
 -->
 
 ## Review rounds

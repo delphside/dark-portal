@@ -158,14 +158,14 @@ If `calibrate.sh` stops for too few pairs, `./fetch.sh 6` fetches two more;
 the `&&` keeps `all.sh` from starting after a failed calibration.
 
 ```bash
-./calibrate.sh && MEMS="4 8" nohup ./all.sh >~/sizing.out 2>&1 &
+nohup sh -c './calibrate.sh && MEMS="4 8" ./all.sh' >~/sizing.out 2>&1 &
 ```
 
-For the two-pass run, put `REPEATS=1` before `MEMS="4 8"` in the block; when
+For the two-pass run, put `REPEATS=1` before `nohup` in the block; when
 `all.sh` ends and its report is with Claude, add the second and third repeats:
 
 ```bash
-MEMS="4 8" ./time.sh && ./report.sh
+MEMS="4 8" nohup sh -c './time.sh && ./report.sh' >~/sizing.out 2>&1 &
 ```
 
 After starting `all.sh`:
