@@ -21,7 +21,7 @@ name: PR State
 on:
   pull_request:
     types: [opened, reopened, closed, ready_for_review, converted_to_draft,
-            review_requested, review_request_removed]
+            review_requested, review_request_removed, synchronize]
   pull_request_review:
     types: [submitted, dismissed]
   workflow_dispatch:
