@@ -1,11 +1,13 @@
 #!/usr/bin/env bats
 # `deploy/dp-adhoc` with a docker that is a script: the limits it passes, the
-# read-only mounts, the single copy of the catalog it opens, and the clear
+# read-only mounts, the session's own copy of the catalog it opens, and the clear
 # failures (docs/5.3.2 *An ad hoc session*), and the image it takes from the run
 # folder's `current.env` (docs/5.3.7 *How a job learns its image*). What only a
-# real lake shows (DuckLake
-# attached READ_ONLY against the copy, a runaway query stopped while the hourly
+# real lake shows (DuckLake attached READ_ONLY against the copy, a copy renamed
+# over while a session is open, a runaway query stopped while the hourly
 # job carries on) is E5's.
+
+bats_require_minimum_version 1.5.0
 
 setup() {
     dir=$BATS_TEST_TMPDIR
@@ -82,7 +84,7 @@ adhoc() {
     [ "$status" -eq 0 ]
     grep -qx -- '--memory' "$FAKE_LOG"
     grep -qx -- '3g' "$FAKE_LOG"
-grep -qx -- '2g' "$FAKE_LOG" && return 1
+    run ! grep -qx -- '2g' "$FAKE_LOG"
     grep -qx -- '--oom-score-adj' "$FAKE_LOG"
     grep -qx -- '1000' "$FAKE_LOG"
     grep -qx -- '--pids-limit' "$FAKE_LOG"
@@ -119,9 +121,9 @@ grep -qx -- '2g' "$FAKE_LOG" && return 1
     [ "$status" -eq 0 ]
     grep -qx -- "$DP_DATA_DIR/lake/data:$DP_DATA_DIR/lake/data:ro" "$FAKE_LOG"
     grep -qx -- "$DP_DATA_DIR/bronze:$DP_DATA_DIR/bronze:ro" "$FAKE_LOG"
-    grep -qx -- "$DP_DATA_DIR/lake/adhoc:$DP_DATA_DIR/lake/adhoc:ro" "$FAKE_LOG"
-    [ "$(grep -c ':ro$' "$FAKE_LOG")" -eq 3 ]
-    run ! grep -q "\.lock" "$FAKE_LOG"
+    run ! grep -qF "$DP_DATA_DIR/lake/adhoc" "$FAKE_LOG"
+    [ "$(grep -c ':ro$' "$FAKE_LOG")" -eq 2 ]
+    run ! grep -q "dp\.lock\|DP_LOCK_FILE" "$FAKE_LOG"
     run ! grep -q -- '--env-file' "$FAKE_LOG"
 }
 
@@ -305,50 +307,6 @@ grep -qx -- '2g' "$FAKE_LOG" && return 1
 @test "the launcher takes no VM-wide lock, only a shared one on its own session file" {
     ! grep -n "DP_LOCK_FILE\|dp.lock\|flock -x" "$BATS_TEST_DIRNAME/../dp-adhoc" | grep -v '^[0-9]*:#'
     grep -q 'flock -s 9' "$BATS_TEST_DIRNAME/../dp-adhoc"
-}
-
-@test "the session runs the image current.env names, whatever TURPIN_IMAGE_DP or DP_IMAGE say" {
-    TURPIN_IMAGE_DP=registry/dark-portal@sha256:hook DP_IMAGE=dp:old adhoc
-    [ "$status" -eq 0 ]
-    grep -qx -- 'registry/dark-portal@sha256:current' "$FAKE_LOG"
-    ! grep -q -- 'sha256:hook\|dp:old' "$FAKE_LOG"
-}
-
-@test "a DP_IMAGE in the environment or the .env is ignored with a warning, and none is no warning" {
-    DP_IMAGE=dp:old adhoc
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"DP_IMAGE is ignored"* ]]
-    echo "DP_IMAGE=dp:old" > "$DP_ENV_FILE"
-    adhoc
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"DP_IMAGE is ignored"* ]]
-    echo "DP_DATA_DIR=x" > "$DP_ENV_FILE"
-    adhoc
-    [[ "$output" != *"DP_IMAGE"* ]]
-}
-
-@test "it reads no state: a changing host does not stop a session, and no run folder is mounted" {
-    for state in "changing: deploy 7" "none" "failed: the restore did not complete"; do
-        echo "$state" > "$TURPIN_RUN_DIR/dark-portal/test/state"
-        adhoc
-        [ "$status" -eq 0 ] || { echo "$state: $status"; return 1; }
-    done
-    rm "$TURPIN_RUN_DIR/dark-portal/test/state"
-    adhoc
-    [ "$status" -eq 0 ]
-    ! grep -q "turpin-run" "$FAKE_LOG"
-}
-
-@test "no current.env, or one with no image line, exits 2 with no image yet and no container" {
-    rm "$TURPIN_RUN_DIR/dark-portal/test/current.env"
-    adhoc
-    [ "$status" -eq 2 ]
-    [[ "$output" == *"no image yet"* ]]
-    echo "OTHER=1" > "$TURPIN_RUN_DIR/dark-portal/test/current.env"
-    adhoc
-    [ "$status" -eq 2 ]
-    [ ! -f "$FAKE_LOG" ]
-    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
 }
 
 @test "the session runs the image current.env names, whatever TURPIN_IMAGE_DP or DP_IMAGE say" {

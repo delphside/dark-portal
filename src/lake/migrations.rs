@@ -527,11 +527,14 @@ mod tests {
         assert_eq!(Level::of(&all, MIGRATIONS), Level::Current);
         assert_eq!(Level::of(&[], MIGRATIONS), Level::Behind);
         assert_eq!(Level::of(&[1, 2, 3, 5], MIGRATIONS), Level::Behind);
+        let unknown = all.iter().max().unwrap() + 1;
         let mut newer = all.clone();
-        newer.push(6);
+        newer.push(unknown);
         assert_eq!(Level::of(&newer, MIGRATIONS), Level::Ahead);
         // Ahead wins where a lake is both missing one and holding another.
-        assert_eq!(Level::of(&[1, 2, 3, 4, 6], MIGRATIONS), Level::Ahead);
+        let mut missing_one = all[..all.len() - 1].to_vec();
+        missing_one.push(unknown);
+        assert_eq!(Level::of(&missing_one, MIGRATIONS), Level::Ahead);
     }
 
     #[test]
