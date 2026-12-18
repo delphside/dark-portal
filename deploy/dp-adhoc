@@ -21,11 +21,15 @@
 #
 # The container is bounded by the operating system, not by what is typed in it:
 # `--memory` and `--memory-swap` from DP_ADHOC_CONTAINER_MEMORY (its own cap,
-# not the jobs'), `--oom-score-adj 1000` so that under host memory pressure the
-# kernel kills the session before a job, `--pids-limit`, `--cpus` from
+# not the jobs'), `--oom-score-adj 1000` so that, once #65 puts the containers
+# in dp.slice (not yet), the kernel kills the session before a job at the
+# slice's bound (docs/5.3.4 *What is given up first*), `--pids-limit`,
+# `--cpus` from
 # DP_ADHOC_THREADS, a low CPU weight so the jobs win, no network and no
 # capabilities. Inside, DuckDB's `memory_limit` and `threads` come from
-# DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS, so it spills before the hard cap.
+# DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS, so a query it can spill spills
+# before the hard cap; a temporary table is held outside memory_limit, so only
+# the cap bounds it (docs/5.4.2 *Ad hoc session bounds*).
 # `SET` cannot change them (`lock_configuration`). Once the lake is attached,
 # DuckDB's external access is turned off, so a query reads only the lake's data,
 # bronze and the spill folder (which holds the session's copy of the catalog),
