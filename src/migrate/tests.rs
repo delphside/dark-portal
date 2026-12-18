@@ -136,7 +136,8 @@ fn a_catalog_matching_sum_applies_what_the_lake_lacks_and_records_it() {
     assert_eq!(exit_status(&report), ExitStatus::Completed, "{report:#?}");
     let record = w.record_now();
     assert_eq!(record.before, before.to_string());
-    assert_eq!(record.applied, Some(versions(&[4, 5])));
+    let after_three: Vec<u32> = every_version().into_iter().filter(|&v| v > 3).collect();
+    assert_eq!(record.applied, Some(versions(&after_three)));
     assert_eq!(record.checksum, Some(w.sum().to_string()));
     assert_ne!(w.sum(), before);
     assert_eq!(w.lake().level().unwrap(), Level::Current);
