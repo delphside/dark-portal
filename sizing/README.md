@@ -90,8 +90,8 @@ defaults, `time.sh` skips a run already recorded, failed or not.
 
 Two passes give a first timing of every case sooner, since a year-long case
 can take 24 minutes a run (`lifetime-52` in the first run). The second
-`time.sh`, at the default `REPEATS` of 3, skips each first run, already
-recorded, and adds the second and third:
+`time.sh`, at the default `REPEATS`, adds the second and third runs of each
+case:
 
 ```bash
 REPEATS=1 ./all.sh
@@ -163,7 +163,7 @@ nohup sh -c './calibrate.sh && MEMS="4 8" ./all.sh' >~/sizing.out 2>&1 &
 ```
 
 For the two-pass run, put `REPEATS=1` before `nohup` in the block; when
-`all.sh` ends and its report is with Claude, add the second and third repeats,
+`all.sh` ends and its report is with Claude, add the second and third runs,
 appending to `~/sizing.out` so the first pass's output stays:
 
 ```bash
