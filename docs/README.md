@@ -7,6 +7,8 @@ of the programme-wide numbering
 
 ## I need to
 
+Each task links to the section that covers it:
+
 | I need to | Read |
 | --- | --- |
 | find out why a job failed | [5.3.2 *When a job fails*](5.3.2-operating.md#when-a-job-fails) |
@@ -15,12 +17,12 @@ of the programme-wide numbering
 | build, release or deploy | [5.3.3 *What to type*](5.3.3-building-releasing-and-deploying.md#what-to-type) |
 | read what a Turpin exit means | [5.3.3 *What each exit means*](5.3.3-building-releasing-and-deploying.md#what-each-exit-means) |
 | recover a failed first deploy | [5.3.3 *After a failed first deploy*](5.3.3-building-releasing-and-deploying.md#after-a-failed-first-deploy) |
-| roll back | [5.3.7 *What a rollback can undo*](5.3.7-how-building-releasing-and-deploying-work.md#what-a-rollback-can-undo) |
+| roll back | [5.3.3 *What to type*](5.3.3-building-releasing-and-deploying.md#what-to-type), and [5.3.7 *What a rollback can undo*](5.3.7-how-building-releasing-and-deploying-work.md#what-a-rollback-can-undo) |
 | look up a setting | [5.4.1 Configuration](5.4.1-configuration.md) |
 
 ## 5.1 Overview
 
-What Dark Portal is and how it is built:
+These documents say what Dark Portal is and how it is built:
 
 | Document | Covers |
 | --- | --- |
@@ -30,22 +32,22 @@ What Dark Portal is and how it is built:
 
 ## 5.2 Functional design
 
-What Dark Portal does with the data:
+These documents say what Dark Portal does with the data:
 
 | Document | Covers |
 | --- | --- |
-| [5.2.1 Collection](5.2.1-collection.md) | fetching snapshots and item data into the raw layer (bronze) |
+| [5.2.1 Collection](5.2.1-collection.md) | fetching snapshots and item data into bronze ([5.1.1 *Data layers*](5.1.1-architecture.md#data-layers)) |
 | [5.2.2 Listing lifecycle and events](5.2.2-listing-lifecycle-and-events.md) | turning snapshots into events |
 | [5.2.3 Consumable profiles](5.2.3-consumable-profiles.md) | what a commodity's profile shows |
 | [5.2.4 Opportunity screen](5.2.4-opportunity-screen.md) | commodities below their usual price, and listings below the vendor price |
 | [5.2.5 Changes in Blizzard's responses](5.2.5-changes-in-blizzards-responses.md) | what `dp` tolerates when Blizzard's snapshot changes, each warning and fatal code, and a real drop in listings |
-| [5.2.6 Blizzard's refresh schedule](5.2.6-refresh-schedule.md) | the usual refresh time, a move of the schedule, and the refresh probe |
+| [5.2.6 Blizzard's refresh schedule](5.2.6-refresh-schedule.md) | the usual refresh time, a move of the schedule and the refresh probe |
 | [5.2.7 Ad hoc analysis](5.2.7-ad-hoc-analysis.md) | the copy of the catalog an ad hoc session reads, and the bounds the session runs under |
 | [5.2.8 The daily run](5.2.8-the-daily-run.md) | closing a day, the bucket's failures, clearing stale files and the daily deadline |
 
 ## 5.3 Development and operation
 
-How Dark Portal is built, run and shipped:
+These documents say how Dark Portal is built, run and shipped:
 
 | Document | Covers |
 | --- | --- |
@@ -55,7 +57,7 @@ How Dark Portal is built, run and shipped:
 
 ## 5.4 Reference
 
-Every setting, file and type:
+These documents list every setting, file and type:
 
 | Document | Covers |
 | --- | --- |
