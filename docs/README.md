@@ -22,12 +22,13 @@ Each task links to the section that covers it:
 
 ## 5.1 Overview
 
-These documents say what Dark Portal is and how it is built:
+These documents say what Dark Portal is, what its parts are and what it is
+made with:
 
 | Document | Covers |
 | --- | --- |
 | [5.1.0 Requirements](5.1.0-requirements.md) | what Dark Portal must do, numbered |
-| [5.1.1 Architecture](5.1.1-architecture.md) | its parts, where they run and the hourly run |
+| [5.1.1 Architecture](5.1.1-architecture.md) | its parts, the data layers, where they run, the hourly run, and restarts and recovery |
 | [5.1.3 Technology decisions](5.1.3-technology-decisions.md) | what it is built with, and why |
 
 ## 5.2 Functional design
@@ -51,9 +52,9 @@ These documents say how Dark Portal is built, run and shipped:
 
 | Document | Covers |
 | --- | --- |
-| [5.3.2 Operating](5.3.2-operating.md) | what a host holds, preparing a host, the `.env`, the secrets, the bucket's access, a failed job, an ad hoc session and `dp-run`'s exit statuses |
+| [5.3.2 Operating](5.3.2-operating.md) | what a host holds, preparing a host, the `.env`, the secrets, the bucket's access, a failed job, an ad hoc session, job timings and `dp-run`'s exit statuses |
 | [5.3.3 Building, releasing and deploying](5.3.3-building-releasing-and-deploying.md) | what to type to build, release and deploy with Turpin, what each of Turpin's exits means, cutting over a host set up by hand and recovering a failed first deploy |
-| [5.3.7 How building, releasing and deploying work](5.3.7-how-building-releasing-and-deploying-work.md) | the profile, a deploy on the host, the hooks, rollback and the deploy window |
+| [5.3.7 How building, releasing and deploying work](5.3.7-how-building-releasing-and-deploying-work.md) | where each part runs, the profile, a deploy on the host, the hooks, rollback, the host files, how a job learns its image and the deploy window |
 
 ## 5.4 Reference
 
