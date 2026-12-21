@@ -1,5 +1,6 @@
 //! The push: bronze and the daily history to the bucket (K2, BK;
-//! 5.4.2 *The bucket*, `docs/5.4.2-storage-schema.md`).
+//! 5.4.2 *The bucket*, `docs/5.4.2-storage-schema.md`; its failures, 5.2.8
+//! *The bucket's failures*).
 //!
 //! **What is pushed.** `daily/item_day.parquet`, `daily/item.parquet` and
 //! `daily/refresh_move.parquet`, copies of the export's, every run, since they

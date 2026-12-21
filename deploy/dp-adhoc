@@ -8,7 +8,7 @@
 #
 # It copies the one shared copy of the lake's catalog,
 # `lake/adhoc/catalog.sqlite`, which `dp hourly` and `dp daily` refresh after
-# their commits (docs/5.4.2 *The ad hoc copy*), into its own spill folder and
+# their commits (docs/5.2.7 *The ad hoc copy*), into its own spill folder and
 # attaches that: DuckLake READ_ONLY against it, with the lake's data files and
 # bronze mounted read-only at their own paths. The session sees the lake as of
 # its start. It must own the copy because DuckDB's SQLite catalog reopens the

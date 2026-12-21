@@ -1,5 +1,5 @@
-//! The copy of the lake's catalog an ad hoc session reads (5.4.2 *The ad hoc
-//! copy*, `docs/5.4.2-storage-schema.md`; 5.3.2 *An ad hoc session*).
+//! The copy of the lake's catalog an ad hoc session reads (5.2.7 *The ad hoc
+//! copy*, `docs/5.2.7-ad-hoc-analysis.md`; 5.3.2 *An ad hoc session*).
 //!
 //! There is one copy, `lake/adhoc/catalog.sqlite` under the data folder. The
 //! writer that has just committed makes it, while it still holds the VM-wide
