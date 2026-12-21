@@ -23,10 +23,17 @@
 # with `EnvironmentFile=`, and this script passes the same file to the
 # container. It reads DP_ENV_FILE (that `.env`, named `<env>.env`: the
 # container is named `dp-SUBCOMMAND-<env>`), DP_RUN_USER (`uid:gid`, the
-# environment's user), DP_CONTAINER_MEMORY, DP_DATA_DIR, DP_LOCK_FILE and, for
+# environment's user), DP_CONTAINER_MEMORY, DP_CONTAINER_SWAP (the swap a
+# container may use beyond its memory: `--memory-swap` is the two together),
+# DP_DATA_DIR, DP_LOCK_FILE and, for `daily`, DP_ADHOC_SPILL_DIR (below) and, for
 # the seven jobs that read a secret (every subcommand but `migrate`),
 # DP_BLIZZARD_CLIENT_SECRET_FILE and, where DP_BUCKET is set,
-# DP_BUCKET_ACCESS_FILE (docs/5.4.1). TURPIN_RUN_DIR, Turpin's own, moves the
+# DP_BUCKET_ACCESS_FILE (docs/5.4.1). Every container is started in the slice
+# `dp.slice` (`--cgroup-parent`), so that the host bounds the jobs and the ad hoc
+# sessions together (docs/5.3.4 *Memory*). `dp daily` is given the environment's
+# folder of the ad hoc spill filesystem, `DP_ADHOC_SPILL_DIR/<env>`, at
+# /adhoc-spill, which its sweep of stale session folders reads (the path repeats
+# `src/adhoc.rs`'s SPILL_MOUNT). TURPIN_RUN_DIR, Turpin's own, moves the
 # folder of run folders, for tests. Run it as the unit does, with a clean
 # environment. It creates nothing: the lock file must exist already
 # (docs/5.3.2).
@@ -39,8 +46,9 @@
 # own statuses pass through unchanged:
 #   0   completed
 #   1   stopped on a business error (dp's)
-#   2   stopped on a fundamental error: a setting this script needs missing, no
-#       image yet (no deploy has written `current.env`), the lock file missing,
+#   2   stopped on a fundamental error: a setting this script needs missing or
+#       not a size (a memory setting), the environment's folder of the ad hoc
+#       spill filesystem missing for `daily`, no image yet (no deploy has written `current.env`), the lock file missing,
 #       a `TURPIN_IMAGE_DP` line in the `.env`, docker unable to run the
 #       container (its 125 to 127)
 #   3   completed with errors, which the next run repeats (dp's)
@@ -100,7 +108,7 @@ need() {
         die 2 "$1 is not set"
     fi
 }
-for variable in DP_ENV_FILE DP_RUN_USER DP_CONTAINER_MEMORY DP_DATA_DIR DP_LOCK_FILE; do
+for variable in DP_ENV_FILE DP_RUN_USER DP_CONTAINER_MEMORY DP_CONTAINER_SWAP DP_DATA_DIR DP_LOCK_FILE; do
     need "$variable"
 done
 # `dp migrate` reads no secret, so it needs no secret file.
@@ -111,6 +119,28 @@ fi
 if [[ "$reads_secrets" == true ]]; then
     need DP_BLIZZARD_CLIENT_SECRET_FILE
 fi
+if [[ "$subcommand" == daily ]]; then
+    need DP_ADHOC_SPILL_DIR
+fi
+
+# size_bytes SIZE: SIZE, a number with an optional unit as docker takes it (k, m,
+# g, t, with an optional i and b), in bytes. `dp-adhoc` repeats this function,
+# as a script on the host cannot share one.
+size_bytes() {
+    awk -v size="$1" 'BEGIN {
+        unit = tolower(size); sub(/^[0-9.]+/, "", unit); sub(/ib?$|b$/, "", unit)
+        n = size + 0
+        m = (unit == "k") ? 1024 : (unit == "m") ? 1024 ^ 2 : (unit == "g") ? 1024 ^ 3 : (unit == "t") ? 1024 ^ 4 : 1
+        printf "%.0f", n * m
+    }'
+}
+size_pattern='^[0-9]+(\.[0-9]+)?([kKmMgGtT][iI]?)?[bB]?$'
+for variable in DP_CONTAINER_MEMORY DP_CONTAINER_SWAP; do
+    if [[ ! "${!variable}" =~ $size_pattern ]]; then
+        die 2 "$variable is not a size: ${!variable}"
+    fi
+done
+memory_swap=$(( $(size_bytes "$DP_CONTAINER_MEMORY") + $(size_bytes "$DP_CONTAINER_SWAP") ))
 
 env_name=$(basename "$DP_ENV_FILE" .env)
 if [[ ! "$env_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
@@ -170,7 +200,8 @@ docker_args=(
     --rm --init
     --name "$name"
     --user "$DP_RUN_USER"
-    --memory "$DP_CONTAINER_MEMORY" --memory-swap "$DP_CONTAINER_MEMORY"
+    --cgroup-parent dp.slice
+    --memory "$DP_CONTAINER_MEMORY" --memory-swap "$memory_swap"
     --read-only --tmpfs /tmp --cap-drop ALL
     --security-opt no-new-privileges
     --env-file "$env_copy"
@@ -184,6 +215,15 @@ if [[ "$reads_secrets" == true ]]; then
         need DP_BUCKET_ACCESS_FILE
         docker_args+=(--volume "$DP_BUCKET_ACCESS_FILE:$DP_BUCKET_ACCESS_FILE:ro")
     fi
+fi
+# `dp daily` sweeps the ad hoc sessions' stale folders, which live on the spill
+# filesystem, not in the data folder. The folder is the host's to make: a missing
+# one would be made by docker, owned by root, on whatever is at the path.
+if [[ "$subcommand" == daily ]]; then
+    if [[ ! -d "$DP_ADHOC_SPILL_DIR/$env_name" ]]; then
+        die 2 "the ad hoc spill folder $DP_ADHOC_SPILL_DIR/$env_name does not exist; make it as docs/5.3.2 says"
+    fi
+    docker_args+=(--volume "$DP_ADHOC_SPILL_DIR/$env_name:/adhoc-spill")
 fi
 if [[ "$checked" == true ]]; then
     docker_args+=(--volume "$run_folder:/run/dp:ro"

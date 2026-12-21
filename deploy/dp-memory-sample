@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""Reads the host's memory and the Dark Portal slices once, writes one journal
+line and posts every reading to Oracle Monitoring (docs/5.3.4 *The sampler*,
+docs/5.4.1 *Host memory and alarms*).
+
+    dp-memory-sample
+    dp-memory-sample --help
+
+The systemd timer `dp-memory-sample.timer` runs it every minute. It reads
+`/proc/meminfo`, `/proc/pressure/memory` and the cgroup files of `dp.slice` and,
+where there is one, `dp-build.slice`; the names of the containers in the slice
+from `docker ps`; and, for each environment that has a `.env` in DP_ENV_DIR, the
+frozen mark under that `.env`'s DP_DATA_DIR. It writes one line to its standard
+output, which the unit sends to the journal, then posts every reading as the
+instance (its instance principal) to the namespace `dark_portal` with the OCI
+CLI, in one call. Each datapoint has the dimension `resourceId`, the instance's
+OCID from the metadata service; `OomKills` also has `job` and `env`, and
+`TransformFrozen` has `env`.
+
+The readings, and what they are posted as:
+  HostMemoryAvailablePercent, HostSwapFreePercent  /proc/meminfo
+  HostMemoryPressureFull                           /proc/pressure/memory, full avg60
+  SliceMemoryPercent (of memory.max), SliceSwapMB  dp.slice
+  SliceHighEvents                                  the rise in dp.slice's `high`
+  OomKills                                         the rise in `oom_kill` of
+                                                   dp.slice and dp-build.slice,
+                                                   by the container's job and
+                                                   environment; 0 with job and
+                                                   env `none` where there was none
+  TransformFrozen                                  1 where the environment's
+                                                   state/transform-frozen exists
+
+A rise is since the last reading, kept in the unit's state folder; a counter
+that fell (a reboot) counts from 0. A kill is named for the container whose own
+`oom_kill` rose; one the slice counted that no live container did, a container
+that ended with its cgroup, is named for the container that was fullest at the
+last reading and has since gone, and else `unknown`. A container's name is
+`dp-JOB-ENV`, or `dp-adhoc-ENV-PID`; any other is job `other`.
+
+What it reads is set by the environment, which the unit does not set, so that
+a test can point it at fixtures:
+  DP_SAMPLE_PROC       /proc
+  DP_SAMPLE_CGROUP     /sys/fs/cgroup
+  DP_SAMPLE_ENV_DIR    /etc/dp
+  DP_SAMPLE_STATE_DIR  the unit's STATE_DIRECTORY
+  DP_SAMPLE_IMDS       http://169.254.169.254/opc/v2  (a file: URL serves a test)
+  DP_SAMPLE_OCI        the OCI CLI: `oci` on the PATH, else under /home
+  DP_SAMPLE_DOCKER     docker
+
+Exits (programme docs/1.10 *What a script's exit status means*):
+  0   read, logged and posted
+  2   stopped on a fundamental error: a file it must read is missing or not
+      what it expects, no OCI CLI, or no state folder
+  64  usage error
+  70  unexpected error
+  75  temporary failure: the metadata service or the post did not answer;
+      the next minute's run tries again
+"""
+
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+from datetime import datetime, timezone
+
+NAMESPACE = "dark_portal"
+SLICE = "dp.slice"
+BUILD_SLICE = "dp-build.slice"
+# Where a frozen transform's mark is, under an environment's data folder
+# (docs/5.3.4 *What freezes the transform*); `dp` writes it.
+FROZEN_MARK = "state/transform-frozen"
+MIB = 1024 * 1024
+
+
+class Stop(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def setting(name, default):
+    return os.environ.get(name) or default
+
+
+def read(path):
+    try:
+        with open(path) as handle:
+            return handle.read()
+    except OSError as error:
+        raise Stop(2, "cannot read %s: %s" % (path, error.strerror))
+
+
+def number(text, where):
+    try:
+        return int(text)
+    except ValueError:
+        raise Stop(2, "%s is not a number" % where)
+
+
+def meminfo(proc):
+    values = {}
+    for line in read(os.path.join(proc, "meminfo")).splitlines():
+        name, _, rest = line.partition(":")
+        fields = rest.split()
+        if fields:
+            values[name] = number(fields[0], "meminfo " + name)
+    for needed in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+        if needed not in values:
+            raise Stop(2, "meminfo has no %s" % needed)
+    return values
+
+
+def pressure_full(proc):
+    path = os.path.join(proc, "pressure", "memory")
+    for line in read(path).splitlines():
+        fields = line.split()
+        if fields and fields[0] == "full":
+            for field in fields[1:]:
+                if field.startswith("avg60="):
+                    try:
+                        return float(field[len("avg60="):])
+                    except ValueError:
+                        break
+    raise Stop(2, "%s has no full avg60" % path)
+
+
+def events(folder):
+    found = {}
+    for line in read(os.path.join(folder, "memory.events")).splitlines():
+        fields = line.split()
+        if len(fields) == 2:
+            found[fields[0]] = number(fields[1], "memory.events " + fields[0])
+    return found
+
+
+def rise(now, before):
+    """The count's rise; a count that fell was reset, and counts from 0."""
+    return now - before if now >= before else now
+
+
+def container_names(docker):
+    """The names of the running containers, by the start of their IDs."""
+    try:
+        out = subprocess.run(
+            [docker, "ps", "--no-trunc", "--format", "{{.ID}} {{.Names}}"],
+            capture_output=True, text=True, timeout=20, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    names = {}
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) == 2:
+            names[fields[0]] = fields[1]
+    return names
+
+
+def job_and_env(name):
+    adhoc = re.fullmatch(r"dp-adhoc-([a-z0-9][a-z0-9-]*)-[0-9]+", name or "")
+    if adhoc:
+        return "adhoc", adhoc.group(1)
+    job = re.fullmatch(r"dp-([a-z]+)-([a-z0-9][a-z0-9-]*)", name or "")
+    if job:
+        return job.group(1), job.group(2)
+    return "other", "none"
+
+
+def containers(slice_dir, names):
+    """Each container's cgroup in the slice: its job, environment, `oom_kill`
+    and memory."""
+    found = {}
+    for folder in sorted(glob.glob(os.path.join(slice_dir, "docker-*.scope"))):
+        cgroup = os.path.basename(folder)
+        container_id = cgroup[len("docker-"):-len(".scope")]
+        try:
+            kills = events(folder).get("oom_kill", 0)
+            current = number(read(os.path.join(folder, "memory.current")).strip(),
+                             "memory.current")
+        except Stop:
+            continue  # it ended while it was read
+        job, env = job_and_env(names.get(container_id))
+        found[cgroup] = {"job": job, "env": env, "oom_kill": kills,
+                         "current": current}
+    return found
+
+
+def attribute_kills(slice_rise, live, before):
+    """The kills of one reading, as {(job, env): count}: what each live
+    container's own count rose by, then the rest to the containers gone since the
+    last reading, the fullest first, and what is left to `unknown`."""
+    named = {}
+
+    def add(job, env, count=1):
+        named[(job, env)] = named.get((job, env), 0) + count
+
+    left = slice_rise
+    for cgroup, now in live.items():
+        grown = rise(now["oom_kill"], before.get(cgroup, {}).get("oom_kill", 0))
+        grown = min(grown, left)
+        if grown:
+            add(now["job"], now["env"], grown)
+            left -= grown
+    gone = sorted((entry["current"], cgroup) for cgroup, entry in before.items()
+                  if cgroup not in live)
+    for _, cgroup in reversed(gone):
+        if left <= 0:
+            break
+        add(before[cgroup]["job"], before[cgroup]["env"])
+        left -= 1
+    if left > 0:
+        add("unknown", "none", left)
+    return named
+
+
+def environments(env_dir):
+    """Each environment's name and data folder, from the `.env`s of DP_ENV_DIR."""
+    found = {}
+    for path in sorted(glob.glob(os.path.join(env_dir, "*.env"))):
+        name = os.path.basename(path)[:-len(".env")]
+        try:
+            lines = read(path).splitlines()
+        except Stop:
+            continue
+        for line in lines:
+            if line.startswith("DP_DATA_DIR="):
+                found[name] = line[len("DP_DATA_DIR="):].strip()
+    return found
+
+
+def imds(base, path):
+    request = urllib.request.Request(
+        base.rstrip("/") + "/" + path, headers={"Authorization": "Bearer Oracle"})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.read().decode().strip()
+    except (OSError, ValueError) as error:
+        raise Stop(75, "the metadata service did not answer for %s: %s"
+                   % (path, type(error).__name__))
+
+
+def find_oci():
+    named = os.environ.get("DP_SAMPLE_OCI")
+    if named:
+        return named
+    found = shutil.which("oci")
+    if not found:
+        for pattern in ("/home/*/bin/oci", "/home/*/oci/bin/oci",
+                        "/home/*/.local/bin/oci"):
+            for candidate in sorted(glob.glob(pattern)):
+                if os.access(candidate, os.X_OK):
+                    return candidate
+    if not found:
+        raise Stop(2, "no OCI CLI is on the host: set DP_SAMPLE_OCI to its path")
+    return found
+
+
+def post(oci, region, data):
+    command = [oci, "monitoring", "metric-data", "post",
+               "--auth", "instance_principal",
+               "--endpoint", "https://telemetry-ingestion.%s.oraclecloud.com" % region,
+               "--metric-data", json.dumps(data)]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True,
+                                timeout=45)
+    except subprocess.TimeoutExpired:
+        raise Stop(75, "the post did not finish in time")
+    except OSError as error:
+        raise Stop(2, "cannot run the OCI CLI %s: %s" % (oci, error.strerror))
+    if result.returncode != 0:
+        # The CLI's own message can carry identifiers: say only its status.
+        raise Stop(75, "the OCI CLI's post ended with status %d" % result.returncode)
+    try:
+        failed = json.loads(result.stdout or "{}").get("data", {}).get(
+            "failed-metrics-count", 0)
+    except ValueError:
+        failed = 0
+    if failed:
+        raise Stop(75, "Oracle Monitoring refused %s datapoints" % failed)
+
+
+def sample():
+    proc = setting("DP_SAMPLE_PROC", "/proc")
+    cgroup = setting("DP_SAMPLE_CGROUP", "/sys/fs/cgroup")
+    env_dir = setting("DP_SAMPLE_ENV_DIR", "/etc/dp")
+    state_dir = setting("DP_SAMPLE_STATE_DIR", os.environ.get("STATE_DIRECTORY"))
+    imds_base = setting("DP_SAMPLE_IMDS", "http://169.254.169.254/opc/v2")
+    docker = setting("DP_SAMPLE_DOCKER", "docker")
+    if not state_dir:
+        raise Stop(2, "no state folder: STATE_DIRECTORY or DP_SAMPLE_STATE_DIR is not set")
+    state_file = os.path.join(state_dir.split(":")[0], "state.json")
+    try:
+        with open(state_file) as handle:
+            before = json.load(handle)
+    except (OSError, ValueError):
+        before = {}
+
+    memory = meminfo(proc)
+    slice_dir = os.path.join(cgroup, SLICE)
+    slice_events = events(slice_dir)
+    max_text = read(os.path.join(slice_dir, "memory.max")).strip()
+    limit = memory["MemTotal"] * 1024 if max_text == "max" else number(max_text, "memory.max")
+    current = number(read(os.path.join(slice_dir, "memory.current")).strip(), "memory.current")
+    swap = number(read(os.path.join(slice_dir, "memory.swap.current")).strip(), "memory.swap.current")
+
+    readings = {
+        "HostMemoryAvailablePercent": 100.0 * memory["MemAvailable"] / memory["MemTotal"],
+        # A host with no swap has none free: 0, as no alarm reads it.
+        "HostSwapFreePercent": (100.0 * memory["SwapFree"] / memory["SwapTotal"]
+                                if memory["SwapTotal"] else 0.0),
+        "HostMemoryPressureFull": pressure_full(proc),
+        "SliceMemoryPercent": 100.0 * current / limit,
+        "SliceSwapMB": swap / MIB,
+        "SliceHighEvents": rise(slice_events.get("high", 0), before.get("high", 0)),
+    }
+
+    live = containers(slice_dir, container_names(docker))
+    kills = attribute_kills(
+        rise(slice_events.get("oom_kill", 0), before.get("oom_kill", 0)),
+        live, before.get("containers", {}))
+    build_dir = os.path.join(cgroup, BUILD_SLICE)
+    build_kills = 0
+    build_total = before.get("build_oom_kill", 0)
+    if os.path.isdir(build_dir):
+        build_total = events(build_dir).get("oom_kill", 0)
+        build_kills = rise(build_total, before.get("build_oom_kill", 0))
+    if build_kills:
+        kills[("build", "none")] = kills.get(("build", "none"), 0) + build_kills
+    if not kills:
+        kills[("none", "none")] = 0
+
+    frozen = {}
+    for name, data_dir in environments(env_dir).items():
+        frozen[name] = 1 if os.path.exists(os.path.join(data_dir, FROZEN_MARK)) else 0
+
+    resource = imds(imds_base, "instance/id")
+    compartment = imds(imds_base, "instance/compartmentId")
+    region = imds(imds_base, "instance/canonicalRegionName")
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    def datum(name, value, **dimensions):
+        dimensions["resourceId"] = resource
+        return {"namespace": NAMESPACE, "compartmentId": compartment, "name": name,
+                "dimensions": dimensions,
+                "datapoints": [{"timestamp": stamp, "value": float(value)}]}
+
+    data = [datum(name, value) for name, value in readings.items()]
+    data += [datum("OomKills", count, job=job, env=env)
+             for (job, env), count in sorted(kills.items())]
+    data += [datum("TransformFrozen", value, env=name)
+             for name, value in sorted(frozen.items())]
+
+    line = ["%s=%.1f" % (name, value) if isinstance(value, float) else "%s=%d" % (name, value)
+            for name, value in readings.items()]
+    line += ["OomKills[%s,%s]=%d" % (job, env, count) for (job, env), count in sorted(kills.items())]
+    line += ["TransformFrozen[%s]=%d" % (name, value) for name, value in sorted(frozen.items())]
+    line += ["containers=" + ",".join("%s/%s:%d" % (c["job"], c["env"], c["current"] // MIB)
+                                       for c in live.values())]
+    print(" ".join(line), flush=True)
+
+    # State first, so a failed post does not count a kill twice.
+    after = {"high": slice_events.get("high", 0),
+             "oom_kill": slice_events.get("oom_kill", 0),
+             "build_oom_kill": build_total, "containers": live}
+    os.makedirs(os.path.dirname(state_file), exist_ok=True)
+    partial = state_file + ".partial"
+    with open(partial, "w") as handle:
+        json.dump(after, handle)
+    os.replace(partial, state_file)
+
+    post(find_oci(), region, data)
+
+
+def main(arguments):
+    if arguments in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if arguments:
+        print("dp-memory-sample: takes no arguments: %s" % arguments[0], file=sys.stderr)
+        return 64
+    try:
+        sample()
+    except Stop as stop:
+        print("dp-memory-sample: %s" % stop, file=sys.stderr)
+        return stop.status
+    except Exception as error:  # noqa: BLE001 the unexpected, named by its type
+        print("dp-memory-sample: unexpected %s" % type(error).__name__, file=sys.stderr)
+        return 70
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

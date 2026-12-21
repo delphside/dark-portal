@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Installs what Dark Portal puts on a host once, whatever the environments on
+# it: the memory slices, the memory sampler and its timer (docs/5.3.4 *Memory*,
+# docs/5.3.2 *Prepare a host*).
+#
+#   dp-host-install production|non-production
+#   dp-host-install --help
+#
+# The slices' bounds are one value for each kind of host (docs/5.4.1 *Host
+# memory and alarms*), so the unit `dp.slice` is the same on both and its
+# bounds are a drop-in chosen here, `dp.slice.d/bounds.conf` from `hosts/KIND/`.
+# `dp-build.slice` is non-production's only. The sampler goes to
+# `/usr/local/libexec/dp/dp-memory-sample`, its service and timer to
+# `/etc/systemd/system/`, and the timer is enabled and started. `dp-test.slice`,
+# which only the memory tests use, is never installed.
+#
+# It installs from the folder it runs from, where the deploy's host files put
+# the `deploy/` tree of the release (`/usr/local/libexec/dp/ENV/host/`), so the
+# files are the release's. Run it as root (`sudo`) on the host, after a deploy
+# to one environment of it. It is safe to run again.
+#
+# DP_HOST_ROOT (empty), a folder the destinations are made under, and
+# DP_HOST_NO_SYSTEMCTL (set), which skips systemd, are for tests.
+#
+# Exits (programme docs/1.10 *What a script's exit status means*):
+#   0   installed
+#   2   stopped on a fundamental error: a source file is missing, a file cannot
+#       be installed, or systemd refuses
+#   64  usage error
+
+set -euo pipefail
+
+usage() {
+    sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'
+}
+
+die() {
+    local status=$1
+    shift
+    echo "dp-host-install: $*" >&2
+    exit "$status"
+}
+
+case "${1:-}" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    production | non-production) ;;
+    "")
+        echo "dp-host-install: the kind of host is needed" >&2
+        echo "usage: dp-host-install production|non-production; dp-host-install --help lists the statuses" >&2
+        exit 64
+        ;;
+    -*)
+        echo "dp-host-install: unknown option $1" >&2
+        exit 64
+        ;;
+    *)
+        echo "dp-host-install: unknown kind of host $1" >&2
+        echo "usage: dp-host-install production|non-production" >&2
+        exit 64
+        ;;
+esac
+kind=$1
+if [[ $# -gt 1 ]]; then
+    echo "dp-host-install: takes one argument: $2" >&2
+    exit 64
+fi
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=${DP_HOST_ROOT:-}
+units="$root/etc/systemd/system"
+libexec="$root/usr/local/libexec/dp"
+
+# put MODE SOURCE DESTINATION: copies, whole or not at all.
+put() {
+    local mode=$1 source=$2 destination=$3
+    [[ -f "$source" ]] || die 2 "the release has no $source"
+    install -D -m "$mode" "$source" "$destination.partial" || die 2 "cannot install $destination"
+    mv -f "$destination.partial" "$destination" || die 2 "cannot install $destination"
+}
+
+put 0644 "$here/systemd/dp.slice" "$units/dp.slice"
+put 0644 "$here/systemd/hosts/$kind/dp.slice.d/bounds.conf" "$units/dp.slice.d/bounds.conf"
+if [[ "$kind" == non-production ]]; then
+    put 0644 "$here/systemd/hosts/non-production/dp-build.slice" "$units/dp-build.slice"
+else
+    # A slice production once had and no longer takes.
+    rm -f "$units/dp-build.slice"
+fi
+put 0755 "$here/dp-memory-sample" "$libexec/dp-memory-sample"
+put 0644 "$here/systemd/dp-memory-sample.service" "$units/dp-memory-sample.service"
+put 0644 "$here/systemd/dp-memory-sample.timer" "$units/dp-memory-sample.timer"
+
+if [[ -z "${DP_HOST_NO_SYSTEMCTL:-}" ]]; then
+    systemctl daemon-reload || die 2 "systemd could not reload"
+    systemctl enable --now dp-memory-sample.timer || die 2 "systemd could not start dp-memory-sample.timer"
+fi

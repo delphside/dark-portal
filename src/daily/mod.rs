@@ -318,7 +318,11 @@ impl Steps<'_> {
         self.expire(&lake, now, deadline, &mut errors, &mut report);
         bound::record(&mut report, self.clock, "expiry", started);
         let started = self.clock.now();
-        match temporary::clear_stale(&config.data_dir, now) {
+        match temporary::clear_stale(
+            &config.data_dir,
+            std::path::Path::new(crate::adhoc::SPILL_MOUNT),
+            now,
+        ) {
             Ok(cleared) => {
                 report = report
                     .with_metadata("temporary_files_removed", cleared.files.to_string())

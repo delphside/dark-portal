@@ -81,12 +81,20 @@ print(eval(sys.argv[2]))' "$root/app-profile.toml" "$1"
     [ "$(profile 'p["ships"]["carries_payload"]')" = True ]
 }
 
-@test "the host files are the scripts and the units, each environment's own, named by {env}" {
+@test "the host files are the scripts and the units, each environment's own, named by {env}, and the host's own files staged in each environment's host folder" {
     expected="deploy/dp-run|/usr/local/libexec/dp/{env}/dp-run|0755|False
 deploy/dp-adhoc|/usr/local/libexec/dp/{env}/dp-adhoc|0755|False"
     for job in hourly daily probe; do
         expected+=$'\n'"deploy/systemd/dp-$job@.service|/etc/systemd/system/dp-$job@{env}.service|0644|False"
         expected+=$'\n'"deploy/systemd/dp-$job@.timer|/etc/systemd/system/dp-$job@{env}.timer|0644|True"
+    done
+    for file in dp-host-install:0755 dp-memory-sample:0755; do
+        expected+=$'\n'"deploy/${file%:*}|/usr/local/libexec/dp/{env}/host/${file%:*}|${file#*:}|False"
+    done
+    for file in dp.slice dp-test.slice dp-memory-sample.service dp-memory-sample.timer \
+        hosts/production/dp.slice.d/bounds.conf hosts/non-production/dp.slice.d/bounds.conf \
+        hosts/non-production/dp-build.slice; do
+        expected+=$'\n'"deploy/systemd/$file|/usr/local/libexec/dp/{env}/host/systemd/$file|0644|False"
     done
     found=$(profile '"\n".join(f["src"] + "|" + f["dest"] + "|" + f.get("mode", "0644") + "|" + str(f.get("enable", False)) for f in p["turpin"]["host_files"])')
     [ "$(echo "$found" | sort)" = "$(echo "$expected" | sort)" ]
@@ -129,7 +137,7 @@ from turpinlib import profile
 p = profile.read_working_tree(Path(sys.argv[1]))
 print(p.workload.value, *sorted(p.environments), len(p.host_files))' "$root"
     [ "$status" -eq 0 ]
-    [ "$output" = "jobs e4 e5 e6 production 8" ]
+    [ "$output" = "jobs e4 e5 e6 production 17" ]
 }
 
 @test "the programme's profile check passes: what ships, the version bump and the script folders" {

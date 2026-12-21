@@ -174,6 +174,57 @@ dest = "/etc/systemd/system/dp-probe@{env}.timer"
 mode = "0644"
 enable = true
 
+# What a host has once, whatever the environments on it (the memory slices and
+# the sampler), cannot be a host file of its own: every `dest` must name `{env}`
+# so that the environments on a host do not remove each other's files. So each
+# environment keeps a copy of the release's files in its own `host/` folder, and
+# `dp-host-install`, run from it, installs them (docs/5.3.7 *The host files*).
+
+[[turpin.host_files]]
+src = "deploy/dp-host-install"
+dest = "/usr/local/libexec/dp/{env}/host/dp-host-install"
+mode = "0755"
+
+[[turpin.host_files]]
+src = "deploy/dp-memory-sample"
+dest = "/usr/local/libexec/dp/{env}/host/dp-memory-sample"
+mode = "0755"
+
+[[turpin.host_files]]
+src = "deploy/systemd/dp.slice"
+dest = "/usr/local/libexec/dp/{env}/host/systemd/dp.slice"
+mode = "0644"
+
+[[turpin.host_files]]
+src = "deploy/systemd/dp-test.slice"
+dest = "/usr/local/libexec/dp/{env}/host/systemd/dp-test.slice"
+mode = "0644"
+
+[[turpin.host_files]]
+src = "deploy/systemd/dp-memory-sample.service"
+dest = "/usr/local/libexec/dp/{env}/host/systemd/dp-memory-sample.service"
+mode = "0644"
+
+[[turpin.host_files]]
+src = "deploy/systemd/dp-memory-sample.timer"
+dest = "/usr/local/libexec/dp/{env}/host/systemd/dp-memory-sample.timer"
+mode = "0644"
+
+[[turpin.host_files]]
+src = "deploy/systemd/hosts/production/dp.slice.d/bounds.conf"
+dest = "/usr/local/libexec/dp/{env}/host/systemd/hosts/production/dp.slice.d/bounds.conf"
+mode = "0644"
+
+[[turpin.host_files]]
+src = "deploy/systemd/hosts/non-production/dp.slice.d/bounds.conf"
+dest = "/usr/local/libexec/dp/{env}/host/systemd/hosts/non-production/dp.slice.d/bounds.conf"
+mode = "0644"
+
+[[turpin.host_files]]
+src = "deploy/systemd/hosts/non-production/dp-build.slice"
+dest = "/usr/local/libexec/dp/{env}/host/systemd/hosts/non-production/dp-build.slice"
+mode = "0644"
+
 # The stamped reference documents, in order, for the reference reviewer and the
 # weekly reference-review (programme docs 1.4): `files` are what `git log
 # <stamp>..HEAD --` takes, and `read` is what in them to compare the document with.

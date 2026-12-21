@@ -2975,6 +2975,53 @@ fn a_stale_ad_hoc_folder_is_kept_while_its_lock_is_held_and_removed_once_it_is_f
 }
 
 #[test]
+fn the_sweep_reads_the_ad_hoc_spill_folder_beside_the_data_folders() {
+    // The ad hoc spill filesystem's folder for the environment is mounted in
+    // `dp daily`'s container apart from the data folder (T22): a stale session
+    // folder there goes where its lock is free, and one a session holds stays.
+    let w = world("daily-adhoc-mounted");
+    let now: DateTime<Utc> = NOW.parse().unwrap();
+    let stale_age = DAILY_RUN_TIME_LIMIT + TEMPORARY_FILE_MARGIN;
+    let mounted = w.config.data_dir.join("mounted-adhoc-spill");
+    let make = |name: &str| {
+        let folder = mounted.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    };
+    let age = |folder: &Path| {
+        fs::File::open(folder)
+            .unwrap()
+            .set_modified(std::time::SystemTime::from(
+                now - ChronoDuration::from_std(stale_age + secs(1)).unwrap(),
+            ))
+            .unwrap();
+    };
+    let crashed = make("adhoc-cRaSh1");
+    drop(fs::File::create(crashed.join(crate::adhoc::SESSION_LOCK)).unwrap());
+    age(&crashed);
+    let running = make("adhoc-ruNnIn");
+    let lock = fs::File::create(running.join(crate::adhoc::SESSION_LOCK)).unwrap();
+    lock.lock_shared().unwrap();
+    age(&running);
+    let job = spill_folder(&w, "1-0123456789abcdef", now, stale_age + secs(1));
+
+    let cleared = temporary::clear_stale(&w.config.data_dir, &mounted, now).unwrap();
+    assert!(!crashed.exists());
+    assert!(running.exists());
+    assert!(!job.exists(), "the data folder's root is swept too");
+    assert_eq!(cleared.spill_folders, 2);
+    assert_eq!(cleared.spill_folders_in_use, 1);
+    // Nothing mounted is nothing to sweep.
+    let none = w.config.data_dir.join("not-mounted");
+    assert_eq!(
+        temporary::clear_stale(&w.config.data_dir, &none, now)
+            .unwrap()
+            .spill_folders,
+        0
+    );
+}
+
+#[test]
 fn a_stale_folder_whose_lock_cannot_be_tried_is_kept_and_counted() {
     // Fail closed: only no lock file, or a lock granted, means not running. A
     // lock file that cannot be opened (a link to itself, which fails whoever

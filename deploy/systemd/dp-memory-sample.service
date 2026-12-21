@@ -1,0 +1,20 @@
+[Unit]
+Description=Dark Portal memory sampler
+Documentation=https://github.com/delphside/dark-portal/blob/main/docs/5.3.4-production-environment.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/dp/dp-memory-sample
+# The unit's own state folder, /var/lib/dp-memory-sample, holds the counters the
+# next reading's rises are taken from.
+StateDirectory=dp-memory-sample
+# 5.4.1 *sampler oom_score_adj*: below every container and above sshd (-1000),
+# so the sampler outlives the containers.
+OOMScoreAdjust=-900
+# The journal, which is persistent, holds the readings before a hang.
+StandardOutput=journal
+StandardError=journal
+# The metadata service and the post each give up well inside the minute.
+TimeoutStartSec=55
+# Not in `dp.slice`: it is a host service.
+Slice=system.slice
