@@ -8,7 +8,8 @@ docs/5.4.1 *Host memory and alarms*).
 
 The systemd timer `dp-memory-sample.timer` runs it every minute. It reads
 `/proc/meminfo`, `/proc/pressure/memory` and the cgroup files of `dp.slice` and,
-where there is one, `dpbuild.slice`; the names of the containers in the slice
+where they have a cgroup, `dpbuild.slice` and `dptest.slice` (the slice the memory
+tests press, while it is installed); the names of the containers in the slice
 from `docker ps`; and, for each environment that has a `.env` in DP_ENV_DIR, the
 frozen mark under that `.env`'s DP_DATA_DIR. It writes one line to its standard
 output, which the unit sends to the journal, then posts every reading as the
@@ -21,9 +22,11 @@ The readings, and what they are posted as:
   HostMemoryAvailablePercent, HostSwapFreePercent  /proc/meminfo
   HostMemoryPressureFull                           /proc/pressure/memory, full avg60
   SliceMemoryPercent (of memory.max), SliceSwapMB  dp.slice
-  SliceHighEvents                                  the rise in dp.slice's `high`
+  SliceHighEvents                                  the rise in `high` of dp.slice
+                                                   and dptest.slice
   OomKills                                         the rise in `oom_kill` of
-                                                   dp.slice and dpbuild.slice,
+                                                   dp.slice, dptest.slice and
+                                                   dpbuild.slice,
                                                    by the container's job and
                                                    environment; 0 with job and
                                                    env `none` where there was none
@@ -84,6 +87,8 @@ from datetime import datetime, timezone
 NAMESPACE = "dark_portal"
 SLICE = "dp.slice"
 BUILD_SLICE = "dpbuild.slice"
+# Read while its cgroup exists: the slice the memory tests press (docs/5.3.4).
+TEST_SLICE = "dptest.slice"
 # Where a frozen transform's mark is, under an environment's data folder
 # (docs/5.3.4 *What freezes the transform*); `dp` writes it.
 FROZEN_MARK = "state/transform-frozen"
@@ -280,18 +285,28 @@ def post_failure(output):
     return (int(status.group(1)) if status else None, code.group(1) if code else None)
 
 
-def post(oci, region, data):
-    """Posts the datapoints, grouped by stream; one call for each 50 streams."""
-    streams = {}
+def post(oci, region, data, delivered):
+    """Posts the datapoints, grouped by stream, one call for each 50 streams.
+    `delivered(datums)` is told of each call's datapoints once the call has
+    succeeded, whatever Monitoring refused of them: a refusal is not sent again.
+    A call that fails stops the rest, and the ones not yet made stay."""
+    groups = {}
     for datum in data:
         key = (datum["name"], json.dumps(datum["dimensions"], sort_keys=True))
-        if key in streams:
-            streams[key]["datapoints"].extend(datum["datapoints"])
-        else:
-            streams[key] = {**datum, "datapoints": list(datum["datapoints"])}
-    streams = list(streams.values())
-    for start in range(0, len(streams), STREAMS_PER_POST):
-        post_streams(oci, region, streams[start:start + STREAMS_PER_POST])
+        groups.setdefault(key, []).append(datum)
+    keys = list(groups)
+    refused = 0
+    for start in range(0, len(keys), STREAMS_PER_POST):
+        chunk = keys[start:start + STREAMS_PER_POST]
+        streams = []
+        for key in chunk:
+            first = groups[key][0]
+            streams.append({**first, "datapoints": [p for d in groups[key]
+                                                    for p in d["datapoints"]]})
+        refused += post_streams(oci, region, streams)
+        delivered([d for key in chunk for d in groups[key]])
+    if refused:
+        raise Stop(2, "Oracle Monitoring refused %s datapoints" % refused)
 
 
 def post_streams(oci, region, streams):
@@ -329,8 +344,7 @@ def post_streams(oci, region, streams):
             "failed-metrics-count", 0)
     except ValueError:
         failed = 0
-    if failed:
-        raise Stop(2, "Oracle Monitoring refused %s datapoints" % failed)
+    return failed or 0
 
 
 def slice_readings(folder, name):
@@ -365,9 +379,10 @@ def load_state(state_file, boot_id):
         warn("the state file is not an object: starting again")
         return {}
     if before.get("boot_id") != boot_id:
-        # Counters from before a reboot say nothing; the readings kept to post
+        # Counters restart at boot, so the old ones count as 0 and the kills
+        # between boot and this reading are counted; the readings kept to post
         # are still good.
-        return {"pending": before.get("pending", [])}
+        return {"pending": before.get("pending", []), "rebooted": True}
     return before
 
 
@@ -408,8 +423,9 @@ def sample():
     except Stop:
         boot_id = ""
     before = load_state(state_file, boot_id)
-    # The first reading of a boot rises by 0: its counters are a baseline.
-    baseline = "oom_kill" not in before
+    # A reading with no state takes its counters as a baseline and rises by 0; one
+    # after a reboot counts them from 0.
+    baseline = "oom_kill" not in before and not before.get("rebooted")
 
     def rises(now, key):
         return 0 if baseline else rise(now, before.get(key, 0))
@@ -430,9 +446,23 @@ def sample():
         "SliceHighEvents": rises(slice_events.get("high", 0), "high"),
     }
 
-    live = containers(slice_dir, container_names(docker))
+    names = container_names(docker)
+    live = containers(slice_dir, names)
+    test_dir = os.path.join(cgroup, TEST_SLICE)
+    test_high = before.get("test_high", 0)
+    test_total = before.get("test_oom_kill", 0)
+    test_rise = 0
+    if os.path.isdir(test_dir):
+        # A sibling of dp.slice, not inside it: its containers and events are
+        # the slice's, added.
+        test_events = events(test_dir)
+        test_high = test_events.get("high", 0)
+        test_total = test_events.get("oom_kill", 0)
+        test_rise = rises(test_total, "test_oom_kill")
+        live.update(containers(test_dir, names))
+        readings["SliceHighEvents"] += rises(test_high, "test_high")
     kills = attribute_kills(
-        rises(slice_events.get("oom_kill", 0), "oom_kill"),
+        rises(slice_events.get("oom_kill", 0), "oom_kill") + test_rise,
         live, before.get("containers", {}))
     build_dir = os.path.join(cgroup, BUILD_SLICE)
     build_kills = 0
@@ -480,12 +510,16 @@ def sample():
     unposted = keep_recent(before.get("pending", []), now) + data
     after = {"boot_id": boot_id, "high": slice_events.get("high", 0),
              "oom_kill": slice_events.get("oom_kill", 0),
-             "build_oom_kill": build_total, "containers": live, "pending": unposted}
+             "build_oom_kill": build_total, "test_high": test_high,
+             "test_oom_kill": test_total, "containers": live, "pending": unposted}
     save_state(state_file, after)
 
-    post(find_oci(), region, unposted)
-    after["pending"] = []
-    save_state(state_file, after)
+    def delivered(datums):
+        gone = {id(d) for d in datums}
+        after["pending"] = [d for d in after["pending"] if id(d) not in gone]
+        save_state(state_file, after)
+
+    post(find_oci(), region, unposted, delivered)
 
 
 def main(arguments):

@@ -153,16 +153,34 @@ else:
     [ "$(CALL=4 value SliceHighEvents)" = 2.0 ]
 }
 
-@test "after a reboot, the boot ID changed, the counters are a new baseline, not a rise" {
+@test "after a reboot, the boot ID changed, the old counters count as 0, so kills since boot are counted" {
     sample
     echo boot-two > "$dir/proc/sys/kernel/random/boot_id"
     printf 'low 0\nhigh 9\nmax 0\noom 4\noom_kill 4\n' > "$dir/cg/dp.slice/memory.events"
     sample
-    [ "$(CALL=2 value SliceHighEvents)" = 0.0 ]
-    [ "$(CALL=2 value OomKills job=none env=none)" = 0.0 ]
-    printf 'low 0\nhigh 9\nmax 0\noom 5\noom_kill 5\n' > "$dir/cg/dp.slice/memory.events"
+    [ "$(CALL=2 value SliceHighEvents)" = 9.0 ]
+    [ "$(CALL=2 value OomKills job=unknown env=none)" = 4.0 ]
     sample
-    [ "$(CALL=3 value OomKills job=unknown env=none)" = 1.0 ]
+    [ "$(CALL=3 value OomKills job=none env=none)" = 0.0 ]
+}
+
+@test "dptest.slice, while it has a cgroup, adds its high events and names its kills by container" {
+    mkdir -p "$dir/cg/dptest.slice/docker-$ID1.scope"
+    slice "$dir/cg/dptest.slice" 0 1073741824 0 2 0
+    slice "$dir/cg/dptest.slice/docker-$ID1.scope" 500000 1073741824 0 0 0
+    export FAKE_CONTAINERS="$ID1 dp-test-e5
+"
+    sample
+    slice "$dir/cg/dptest.slice" 0 1073741824 0 5 1
+    slice "$dir/cg/dptest.slice/docker-$ID1.scope" 500000 1073741824 0 0 1
+    sample
+    [ "$status" -eq 0 ]
+    [ "$(CALL=2 value SliceHighEvents)" = 3.0 ]
+    [ "$(CALL=2 value OomKills job=test env=e5)" = 1.0 ]
+    # With no test slice, nothing of it is read.
+    rm -r "$dir/cg/dptest.slice"
+    sample
+    [ "$(CALL=3 value SliceHighEvents)" = 0.0 ]
 }
 
 @test "a state file that is not an object, or not JSON, is reset with a warning" {
@@ -224,10 +242,10 @@ $ID2 dp-adhoc-e5-4242
     [ "$status" -eq 0 ]
 }
 
-@test "dpbuild.slice, where there is one, adds its kills as job build" {
-    slice "$dir/cg/dpbuild.slice" 0 3221225472 0 0 0
+@test "dpbuild.slice, where there is one, adds its kills as job build, from a non-zero first reading" {
+    slice "$dir/cg/dpbuild.slice" 0 3221225472 0 0 1
     sample
-    slice "$dir/cg/dpbuild.slice" 0 3221225472 0 0 2
+    slice "$dir/cg/dpbuild.slice" 0 3221225472 0 0 3
     sample
     [ "$(CALL=2 value OomKills job=build env=none)" = 2.0 ]
 }
@@ -344,10 +362,40 @@ PY
     [ "$status" -eq 75 ]
 }
 
-@test "a datapoint Oracle Monitoring refuses is permanent: 2" {
+@test "a datapoint Oracle Monitoring refuses is exit 2 for that run and is not sent again" {
     FAKE_OCI_REFUSED=1 sample
     [ "$status" -eq 2 ]
     [[ "$stderr" == *"refused"* ]]
+    sample
+    [ "$status" -eq 0 ]
+    [ "$(python3 -I -c 'import json,sys; print(max(len(x["datapoints"]) for x in json.load(open(sys.argv[1]))))' "$FAKE_OCI.2.json")" -eq 1 ]
+}
+
+@test "a post of several calls that fails part-way keeps only the calls not yet accepted" {
+    for i in $(seq 1 60); do echo "DP_DATA_DIR=$dir/data-$i" > "$dir/etc/e$i.env"; done
+    # The second call fails: 50 streams of the first were delivered.
+    cat > "$dir/bin/oci" <<'OCI'
+#!/usr/bin/env bash
+n=$(($(cat "$FAKE_OCI.count" 2> /dev/null || echo 0) + 1))
+echo "$n" > "$FAKE_OCI.count"
+while [ $# -gt 0 ]; do
+    [ "$1" = --metric-data ] && cat "${2#file://}" > "$FAKE_OCI.$n.json"
+    shift
+done
+[ "$n" -ne 2 ] || { echo '{"code": "InternalServerError", "status": 500}' >&2; exit 1; }
+echo '{"data": {"failed-metrics-count": 0}}'
+OCI
+    sample
+    [ "$status" -eq 75 ]
+    sample
+    [ "$status" -eq 0 ]
+    # 68 streams: the first call took 50 and the second failed with 18. The next
+    # run sends those 18 with two datapoints each, the other 50 with one.
+    points() {
+        python3 -I -c 'import json,sys; print(sum(len(x["datapoints"]) for x in json.load(open(sys.argv[1]))))' "$1"
+    }
+    [ "$(points "$FAKE_OCI.1.json")" -eq 50 ]
+    [ "$(( $(points "$FAKE_OCI.3.json") + $(points "$FAKE_OCI.4.json") ))" -eq 86 ]
 }
 
 @test "the sampler's own timeouts fit inside the unit's TimeoutStartSec with margin" {
