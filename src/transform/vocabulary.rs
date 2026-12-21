@@ -28,9 +28,9 @@ pub enum HourWarning {
     IdReappeared,
     /// EV-2: a quantity drop behind an intact listing.
     SaleBehindIntact,
-    /// A live listing's quantity rose (G7: 5.2.2 is silent).
+    /// A live listing's quantity rose (5.2.2 *A live listing that changes*).
     QuantityRose,
-    /// A live listing's price changed (G7: 5.2.2 is silent).
+    /// A live listing's price changed (5.2.2 *A live listing that changes*).
     PriceChanged,
 }
 

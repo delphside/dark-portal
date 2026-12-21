@@ -1,6 +1,6 @@
 //! The record of the hours `dp collect` refused as too small, which is how a
-//! real drop is told from a bad response (5.2.1 *A real drop*,
-//! `docs/5.2.1-collection.md`).
+//! real drop is told from a bad response (5.2.5 *A real drop*,
+//! `docs/5.2.5-changes-in-blizzards-responses.md`).
 //!
 //! It is `state/snapshot-refused.json` under the data folder, outside bronze's
 //! snapshot folder, so nothing reads it as a snapshot. Only the run of hours

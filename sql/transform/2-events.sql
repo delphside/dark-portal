@@ -117,8 +117,8 @@ INSERT INTO warning SELECT warning_id_reappeared(), id FROM reappeared;
 INSERT INTO warning
 SELECT warning_sale_behind_intact(), id FROM judged
 WHERE mark = 'reduced' AND intact_ahead > 0;
--- 5.2.2 is silent on a live listing whose quantity rises or price changes
--- (G7): it is kept, as it is now, and named here.
+-- A live listing whose quantity rises or price changes is kept, as it is now,
+-- and named here (5.2.2 *A live listing that changes*).
 INSERT INTO warning SELECT warning_quantity_rose(), id FROM judged WHERE new_quantity > quantity;
 INSERT INTO warning
 SELECT warning_price_changed(), id FROM judged WHERE new_unit_price <> unit_price;

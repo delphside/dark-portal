@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2034 # what a hook that sources this file reads
-# The deploy hooks' settings, each a constant here (docs/5.3.7 *Settings this
-# adds*). An environment variable of the same name overrides it, for tests only.
+# The deploy hooks' settings, each a constant here (docs/5.4.1 *Deploy hook
+# settings*). An environment variable of the same name overrides it, for tests
+# only.
 # Sourced by common.sh; it is not a hook, and Turpin carries it with them.
 
 # The deploy window, in minutes of the hour in UTC, both included: 40 to 59 and

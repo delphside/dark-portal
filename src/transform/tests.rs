@@ -997,7 +997,7 @@ fn listing_first_seen_after_a_gap_has_no_posting_hour_or_queue_at_posting() {
 
 #[test]
 fn a_skipped_hour_is_a_gap_and_the_next_compares_with_the_hour_before_it() {
-    // Refreshes at 10:59:59 and then 12:00:01 (5.2.1 *A refresh that jitters*):
+    // Refreshes at 10:59:59 and then 12:00:01 (5.2.6 *Jitter and change*):
     // hour 11 has no snapshot, and hour 12 is compared with hour 10, span 2.
     let w = World::new("jitter-skipped");
     w.snapshot_modified(
@@ -2098,7 +2098,7 @@ fn gap_is_written_in_the_later_hours_transaction() {
     assert_eq!(processed(&w.open()).len(), 2);
 }
 
-// When Blizzard's response changes (5.2.1, 5.2.2)
+// When Blizzard's response changes (5.2.5, 5.2.2)
 
 /// The reasons of the warnings a run's report lists, in order.
 fn warned_of(report: &Report) -> Vec<&str> {
@@ -2323,7 +2323,7 @@ fn the_first_hour_collected_has_no_refresh_interval_to_judge() {
     assert!(w.run().warnings.is_empty());
 }
 
-// Decision 13, the cases the test design adds (5.2.1, 5.2.2)
+// Decision 13, the cases the test design adds (5.2.5, 5.2.2)
 
 #[test]
 fn unknown_time_left_with_no_posting_hour_is_cancelled_where_very_long_expires() {
