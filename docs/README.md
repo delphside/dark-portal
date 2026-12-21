@@ -28,7 +28,7 @@ made with:
 | Document | Covers |
 | --- | --- |
 | [5.1.0 Requirements](5.1.0-requirements.md) | what Dark Portal must do, numbered |
-| [5.1.1 Architecture](5.1.1-architecture.md) | its parts, the data layers, where they run, the hourly run, and restarts and recovery |
+| [5.1.1 Architecture](5.1.1-architecture.md) | the auction house as the data shows it, its parts, the data layers, where they run, the hourly run, and restarts and recovery |
 | [5.1.3 Technology decisions](5.1.3-technology-decisions.md) | what it is built with, and why |
 
 ## 5.2 Functional design
