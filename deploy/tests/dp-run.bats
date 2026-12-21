@@ -446,13 +446,15 @@ runs() {
     (unset DP_ADHOC_SPILL_DIR; dp_run hourly; [ "$status" -eq 0 ])
 }
 
-@test "dp daily without DP_ADHOC_SPILL_DIR, or without the environment's folder in it, exits 2 and runs nothing" {
+@test "dp daily without DP_ADHOC_SPILL_DIR exits 2, and without the environment's folder in it runs with a warning and no mount" {
     run env -u DP_ADHOC_SPILL_DIR "$BATS_TEST_DIRNAME/../dp-run" daily
     [ "$status" -eq 2 ]
     [[ "$output" == *"DP_ADHOC_SPILL_DIR is not set"* ]]
     rmdir "$DP_ADHOC_SPILL_DIR/test"
     dp_run daily
-    [ "$status" -eq 2 ]
-    [[ "$output" == *"spill folder"*"does not exist"* ]]
-    [ ! -f "$FAKE_LOG" ]
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"warning"*"spill folder"*"does not exist"* ]]
+    [ -f "$FAKE_LOG" ]
+    run_args | grep -q 'adhoc-spill' && return 1
+    return 0
 }

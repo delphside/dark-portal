@@ -51,7 +51,7 @@
 # The environment's folder, where it is missing, the session's folder and the
 # copy are made over to DP_RUN_USER (`chown`), so the launcher may run as root
 # or as that user. DuckDB's `max_temp_directory_size` is set to the filesystem's
-# size less 1 GB, read with `df`, and locked with the other settings.
+# size less the room kept, read with `df`, and locked with the other settings.
 #
 # The path of the copy repeats `src/adhoc.rs`'s `copy_path` and `lake/mod.rs`'s
 # `catalog_file`, and the lock file's name its `SESSION_LOCK`, which a shell
@@ -199,15 +199,17 @@ if [[ ! -d "$spill_root" ]]; then
     mkdir -m 0700 "$spill_root" || die 2 "cannot make the environment's spill folder $spill_root"
     chown "$DP_RUN_USER" "$spill_root" || die 2 "cannot make the environment's spill folder $spill_root over to $DP_RUN_USER"
 fi
-# `max_temp_directory_size`: the filesystem's size less 1 GB, which is room for
-# the session's copy of the catalog and the files it writes (docs/5.4.1).
+# `max_temp_directory_size`: the filesystem's size less the room kept for the
+# session's copy of the catalog and the files it writes (docs/5.4.1 *ad hoc
+# `max_temp_directory_size`*).
+room_bytes=1000000000
 filesystem_bytes=$(df -B1 --output=size "$DP_ADHOC_SPILL_DIR" 2> /dev/null | tail -n 1 | tr -d ' ' || true)
 if [[ ! "$filesystem_bytes" =~ ^[0-9]+$ ]]; then
     die 2 "cannot read the size of the ad hoc spill filesystem"
 fi
-max_temp_mb=$(( (filesystem_bytes - 1000000000) / 1000000 ))
+max_temp_mb=$(( (filesystem_bytes - room_bytes) / 1000000 ))
 if [[ "$max_temp_mb" -lt 1 ]]; then
-    die 2 "the ad hoc spill filesystem is smaller than the 1 GB kept for the session's files"
+    die 2 "the ad hoc spill filesystem is no bigger than the $((room_bytes / 1000000000)) GB kept for the session's files"
 fi
 spill=$(mktemp -d "$spill_root/adhoc-XXXXXX") || die 2 "cannot make a spill folder in $spill_root"
 trap 'rm -rf "$spill"' EXIT

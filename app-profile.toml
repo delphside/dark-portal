@@ -196,8 +196,8 @@ dest = "/usr/local/libexec/dp/{env}/host/systemd/dp.slice"
 mode = "0644"
 
 [[turpin.host_files]]
-src = "deploy/systemd/dp-test.slice"
-dest = "/usr/local/libexec/dp/{env}/host/systemd/dp-test.slice"
+src = "deploy/systemd/dptest.slice"
+dest = "/usr/local/libexec/dp/{env}/host/systemd/dptest.slice"
 mode = "0644"
 
 [[turpin.host_files]]
@@ -221,8 +221,8 @@ dest = "/usr/local/libexec/dp/{env}/host/systemd/hosts/non-production/dp.slice.d
 mode = "0644"
 
 [[turpin.host_files]]
-src = "deploy/systemd/hosts/non-production/dp-build.slice"
-dest = "/usr/local/libexec/dp/{env}/host/systemd/hosts/non-production/dp-build.slice"
+src = "deploy/systemd/hosts/non-production/dpbuild.slice"
+dest = "/usr/local/libexec/dp/{env}/host/systemd/hosts/non-production/dpbuild.slice"
 mode = "0644"
 
 # The stamped reference documents, in order, for the reference reviewer and the

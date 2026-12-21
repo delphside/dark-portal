@@ -47,8 +47,7 @@
 #   0   completed
 #   1   stopped on a business error (dp's)
 #   2   stopped on a fundamental error: a setting this script needs missing or
-#       not a size (a memory setting), the environment's folder of the ad hoc
-#       spill filesystem missing for `daily`, no image yet (no deploy has written `current.env`), the lock file missing,
+#       not a size (a memory setting), no image yet (no deploy has written `current.env`), the lock file missing,
 #       a `TURPIN_IMAGE_DP` line in the `.env`, docker unable to run the
 #       container (its 125 to 127)
 #   3   completed with errors, which the next run repeats (dp's)
@@ -218,12 +217,15 @@ if [[ "$reads_secrets" == true ]]; then
 fi
 # `dp daily` sweeps the ad hoc sessions' stale folders, which live on the spill
 # filesystem, not in the data folder. The folder is the host's to make: a missing
-# one would be made by docker, owned by root, on whatever is at the path.
+# one would be made by docker, owned by root, on whatever is at the path, so it is
+# not mounted, and the run goes on without it.
 if [[ "$subcommand" == daily ]]; then
-    if [[ ! -d "$DP_ADHOC_SPILL_DIR/$env_name" ]]; then
-        die 2 "the ad hoc spill folder $DP_ADHOC_SPILL_DIR/$env_name does not exist; make it as docs/5.3.2 says"
+    if [[ -d "$DP_ADHOC_SPILL_DIR/$env_name" ]]; then
+        docker_args+=(--volume "$DP_ADHOC_SPILL_DIR/$env_name:/adhoc-spill")
+    else
+        # The sweep skips that root; the rest of the run is the same.
+        echo "dp-run: warning: the ad hoc spill folder $DP_ADHOC_SPILL_DIR/$env_name does not exist, so dp daily sweeps no session folders; make it as docs/5.3.2 says" >&2
     fi
-    docker_args+=(--volume "$DP_ADHOC_SPILL_DIR/$env_name:/adhoc-spill")
 fi
 if [[ "$checked" == true ]]; then
     docker_args+=(--volume "$run_folder:/run/dp:ro"

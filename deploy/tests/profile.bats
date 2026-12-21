@@ -91,9 +91,9 @@ deploy/dp-adhoc|/usr/local/libexec/dp/{env}/dp-adhoc|0755|False"
     for file in dp-host-install:0755 dp-memory-sample:0755; do
         expected+=$'\n'"deploy/${file%:*}|/usr/local/libexec/dp/{env}/host/${file%:*}|${file#*:}|False"
     done
-    for file in dp.slice dp-test.slice dp-memory-sample.service dp-memory-sample.timer \
+    for file in dp.slice dptest.slice dp-memory-sample.service dp-memory-sample.timer \
         hosts/production/dp.slice.d/bounds.conf hosts/non-production/dp.slice.d/bounds.conf \
-        hosts/non-production/dp-build.slice; do
+        hosts/non-production/dpbuild.slice; do
         expected+=$'\n'"deploy/systemd/$file|/usr/local/libexec/dp/{env}/host/systemd/$file|0644|False"
     done
     found=$(profile '"\n".join(f["src"] + "|" + f["dest"] + "|" + f.get("mode", "0644") + "|" + str(f.get("enable", False)) for f in p["turpin"]["host_files"])')

@@ -1,6 +1,11 @@
 [Unit]
 Description=Dark Portal memory sampler
 Documentation=https://github.com/delphside/dark-portal/blob/main/docs/5.3.4-production-environment.md
+# After a reboot `dp.slice` has no members and so no cgroup until it is started:
+# starting it here keeps its readings. `dp-host-install` adds `dpbuild.slice` the
+# same way on non-production, and sets DP_SAMPLE_OCI, in a drop-in.
+Wants=dp.slice
+After=dp.slice
 
 [Service]
 Type=oneshot
@@ -14,7 +19,8 @@ OOMScoreAdjust=-900
 # The journal, which is persistent, holds the readings before a hang.
 StandardOutput=journal
 StandardError=journal
-# The metadata service and the post each give up well inside the minute.
+# The sampler's own timeouts add up to 34 s (its IMDS_TIMEOUT, DOCKER_TIMEOUT and
+# OCI_TIMEOUT), inside this.
 TimeoutStartSec=55
 # Not in `dp.slice`: it is a host service.
 Slice=system.slice
