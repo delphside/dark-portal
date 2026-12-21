@@ -547,7 +547,7 @@ pub struct SnapshotMeta {
     /// snapshot is judged against; none where bronze holds no earlier hour.
     pub previous: Option<Previous>,
     /// Whether a snapshot under the share is kept: it is the last of the run
-    /// of hours in a row that were refused (5.2.1 *A real drop*).
+    /// of hours in a row that were refused (5.2.5 *A real drop*).
     pub small_allowed: bool,
 }
 
@@ -1023,7 +1023,8 @@ mod tests {
 
     #[test]
     fn a_number_written_with_a_fraction_or_an_exponent_is_a_decimal_and_minus_zero_is_negative() {
-        // 5.2.1 *What a number is*: each is an unexpected value, never kept.
+        // 5.2.5 *When Blizzard's response changes*: each is a number the column
+        // cannot hold, an unexpected value, never kept.
         for (field, json) in [
             ("quantity", "2.0"),
             ("quantity", "1e3"),

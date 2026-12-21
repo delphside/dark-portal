@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# The deploy hooks' settings (docs/5.3.7 *Settings this adds*) and the files
+# The deploy hooks' settings (docs/5.4.1 *Deploy hook settings*) and the files
 # Turpin carries them in (the profile's required hooks, which a release and a
 # deploy refuse without, design §8).
 

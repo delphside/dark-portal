@@ -1,6 +1,6 @@
 //! The usual refresh time, the warnings that an hour's refresh is far from it
 //! or that it is near the hour's start, and the moves of the schedule
-//! (5.2.1 *When Blizzard's response changes*, `docs/5.2.1-collection.md`).
+//! (5.2.6 *The refresh time*, `docs/5.2.6-refresh-schedule.md`).
 //!
 //! The usual refresh time is learned from the refresh times bronze already
 //! holds, and this module is the one place the rule lives. `dp collect` calls

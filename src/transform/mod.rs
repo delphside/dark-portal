@@ -290,7 +290,7 @@ pub fn process_hours(
     outcome
 }
 
-/// The warnings of one hour as a whole (5.2.1 *When Blizzard's response
+/// The warnings of one hour as a whole (5.2.5 *When Blizzard's response
 /// changes*). `before` is the `last-modified` of the hour held before it, where
 /// its file is still there.
 fn hour_reports(summary: &HourSummary, before: Option<DateTime<Utc>>) -> Vec<Report> {

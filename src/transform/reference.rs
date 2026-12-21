@@ -37,7 +37,7 @@ pub struct Summary {
     pub changed: bool,
     /// A warning `ITEM_FIELD_MISSING` for each path the body of a new or
     /// changed answer lacks or has of another type, whose field is then null
-    /// (5.2.1 *When Blizzard's response changes*).
+    /// (5.2.5 *When Blizzard's response changes*).
     pub missing: Vec<Report>,
 }
 

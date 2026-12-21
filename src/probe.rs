@@ -1,7 +1,7 @@
 //! `dp probe`: once a day, asks Blizzard when the commodities snapshot was last
 //! refreshed and warns where that is newer than the hour before's snapshot, so
 //! a move to refreshing more often than hourly is seen
-//! (5.2.1 *When Blizzard's response changes*, `docs/5.2.1-collection.md`).
+//! (5.2.6 *The refresh probe*, `docs/5.2.6-refresh-schedule.md`).
 //!
 //! The hourly poll cannot see it: it runs at :35 and always meets the :31
 //! refresh. The probe runs at a minute well away from it, reads bronze and
