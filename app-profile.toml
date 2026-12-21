@@ -189,5 +189,5 @@ read = "`sql/migrations/*.sql` in order for the lake's tables, and `src/migrate.
 
 [[documents.reference]]
 document = "docs/5.4.5-data-dictionary.md"
-files = ["src/types.rs", "src/collect/refresh.rs", "src/collect/snapshot.rs", "src/items/store.rs", "src/transform/", "sql/"]
-read = "the types in `src/types.rs` and `ChangeKind` in `src/collect/refresh.rs`; the bronze columns in `src/collect/snapshot.rs` and `src/items/store.rs`; every column `sql/migrations/*.sql` creates, against 5.4.2's tables; `sql/transform/` and `sql/daily/` for how each column is computed; `src/transform/reference.rs` for `item`'s columns; `sql/profiles.sql` for the views' columns"
+files = ["src/types.rs", "src/collect/refresh.rs", "src/collect/snapshot.rs", "src/items/store.rs", "src/transform/", "src/daily/close.rs", "sql/"]
+read = "the types in `src/types.rs` and `ChangeKind` in `src/collect/refresh.rs`; the bronze columns in `src/collect/snapshot.rs` and `src/items/store.rs`; every column `sql/migrations/*.sql` creates, against 5.4.2's tables; `sql/transform/` and `sql/daily/` for how each column is computed; `src/transform/reference.rs` for `item`'s columns; `sql/profiles.sql` for the views' columns; `src/daily/close.rs` for the `day_closed` and `day_expired` rows"
