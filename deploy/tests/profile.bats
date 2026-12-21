@@ -1,7 +1,6 @@
 #!/usr/bin/env bats
 # `app-profile.toml`'s Turpin keys, the build files and the units, against what
-# docs/5.3.7 *The profile* and *The host files*, and docs/5.4.1 *Deploy hook
-# settings*, say.
+# docs/5.3.7 *The profile* and *The host files* say.
 
 bats_require_minimum_version 1.5.0
 
