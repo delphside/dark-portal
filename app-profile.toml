@@ -179,15 +179,15 @@ enable = true
 # <stamp>..HEAD --` takes, and `read` is what in them to compare the document with.
 [[documents.reference]]
 document = "docs/5.4.1-configuration.md"
-files = ["src/config.rs", "src/cli.rs", "src/settings/", "deploy/dp-run", "deploy/dp-adhoc", "deploy/systemd/", "turpin/hooks/"]
-read = "every `env::var` in `src/config.rs` and `src/cli.rs`; every `const` in `src/settings/`; the variables `deploy/dp-run`, `deploy/dp-adhoc` and the units in `deploy/systemd/` read or set; `turpin/hooks/settings.sh`"
+files = ["src/", "deploy/dp-run", "deploy/dp-adhoc", "deploy/systemd/", "turpin/hooks/"]
+read = "every `env::var`, `env::var_os` and `required(` or `lookup(` name in `src/config.rs` and `src/cli.rs`; every `const` in `src/` holding a period, interval, timeout, limit or default (not test modules); the variables `deploy/dp-run`, `deploy/dp-adhoc` and the units in `deploy/systemd/` read or set; `turpin/hooks/settings.sh`"
 
 [[documents.reference]]
 document = "docs/5.4.2-storage-schema.md"
-files = ["sql/", "src/lake/", "src/migrate.rs", "src/collect/snapshot.rs", "src/items/", "src/export/", "src/daily/"]
-read = "`sql/migrations/*.sql` in order for the lake's tables; `sql/profiles.sql` and `src/lake/` for the views and macros; `src/collect/snapshot.rs` and `src/items/store.rs` for the bronze files' columns; `src/export/` for the export's files; `src/daily/push.rs` for the bucket's layout and `src/daily/expiry.rs` for what expiry deletes"
+files = ["sql/", "src/lake/", "src/migrate.rs", "src/collect/", "src/items/", "src/transform/", "src/adhoc.rs", "deploy/dp-adhoc", "src/export/", "src/daily/"]
+read = "`sql/migrations/*.sql` in order for the lake's tables, and `src/migrate.rs` with `src/lake/migrations.rs` for how they are applied; `src/lake/mod.rs` for the catalog, data and spill folders; `sql/profiles.sql` and `src/lake/` for the views and macros; `src/collect/mod.rs`, `src/collect/window.rs`, `src/collect/snapshot.rs` and `src/items/store.rs` for the bronze files' paths and columns; `src/transform/` for what each hour writes and how `item` is rebuilt; `src/adhoc.rs` and `deploy/dp-adhoc` for the ad hoc copy; `src/export/` for the export's files; `src/daily/push.rs` for the bucket's layout, `src/daily/expiry.rs` for what expiry deletes and `src/daily/temporary.rs` for the leftovers `dp daily` removes"
 
 [[documents.reference]]
 document = "docs/5.4.5-data-dictionary.md"
-files = ["src/types.rs", "src/collect/refresh.rs", "sql/migrations/"]
-read = "the types in `src/types.rs` and `ChangeKind` in `src/collect/refresh.rs`; every column `sql/migrations/*.sql` creates, against 5.4.2's tables"
+files = ["src/types.rs", "src/collect/refresh.rs", "src/collect/snapshot.rs", "src/items/store.rs", "src/transform/", "sql/"]
+read = "the types in `src/types.rs` and `ChangeKind` in `src/collect/refresh.rs`; the bronze columns in `src/collect/snapshot.rs` and `src/items/store.rs`; every column `sql/migrations/*.sql` creates, against 5.4.2's tables; `sql/transform/` and `sql/daily/` for how each column is computed; `src/transform/reference.rs` for `item`'s columns; `sql/profiles.sql` for the views' columns"
