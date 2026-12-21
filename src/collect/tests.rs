@@ -1182,7 +1182,7 @@ fn bronze_write_failure_in_collect_is_unexpected_exit_70_out_of_memory_included(
     assert!(w.temporaries().is_empty(), "{:?}", w.temporaries());
 }
 
-// When Blizzard's response changes (5.2.5)
+// When Blizzard's response changes (5.2.5, 5.2.6)
 
 /// A listing as Blizzard gives it.
 fn listing(id: u64) -> String {

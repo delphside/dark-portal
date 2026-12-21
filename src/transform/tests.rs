@@ -955,7 +955,7 @@ fn intact_listing_adds_a_history_row_and_no_event() {
     assert_eq!(listing.time_left, "MEDIUM");
 }
 
-// -------------------------------------------- a missed hour, and what 5.2.2 omits
+// --------------------------------------------------- a missed hour (5.2.2, 5.2.6)
 
 #[test]
 fn missing_bronze_hours_are_recorded_as_gaps_by_the_transform() {
@@ -1122,7 +1122,7 @@ fn events_after_missed_hours_are_dated_to_the_current_hour_with_their_span() {
     assert_eq!(new.posting, Some(place(50, 2, 1, 2)));
 }
 
-// ------------------------------------------------ G7: where 5.2.2 is silent
+// -------------------------------------- a live listing that changes (5.2.2)
 
 #[test]
 fn quantity_rise_on_a_live_id_is_intact_with_no_event_and_a_warning() {
@@ -2098,7 +2098,7 @@ fn gap_is_written_in_the_later_hours_transaction() {
     assert_eq!(processed(&w.open()).len(), 2);
 }
 
-// When Blizzard's response changes (5.2.5, 5.2.2)
+// When Blizzard's response changes (5.2.5, 5.2.6, 5.2.2)
 
 /// The reasons of the warnings a run's report lists, in order.
 fn warned_of(report: &Report) -> Vec<&str> {
@@ -2323,7 +2323,7 @@ fn the_first_hour_collected_has_no_refresh_interval_to_judge() {
     assert!(w.run().warnings.is_empty());
 }
 
-// Decision 13, the cases the test design adds (5.2.5, 5.2.2)
+// Decision 13, the cases the test design adds (5.2.5, 5.2.6, 5.2.2)
 
 #[test]
 fn unknown_time_left_with_no_posting_hour_is_cancelled_where_very_long_expires() {
