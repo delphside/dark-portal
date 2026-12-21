@@ -2,6 +2,8 @@
 # `app-profile.toml`'s Turpin keys, the build files and the units, against what
 # docs/5.3.7 *The profile*, *The host files* and *Settings this adds* say.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
     root="$BATS_TEST_DIRNAME/../.."
 }
@@ -118,7 +120,8 @@ deploy/dp-adhoc|/usr/local/libexec/dp/{env}/dp-adhoc|0755|False"
 # These two need the programme submodule, which CI's checkout does not fetch.
 @test "Turpin reads the profile: its own parser accepts every key and the environments are as listed" {
     [ -f "$root/programme/scripts/deliver/turpinlib/profile.py" ] || skip "no programme submodule"
-    run python3 -I -c '
+    # Turpin names the checkout it read on standard error; only the print is compared.
+    run --separate-stderr python3 -I -c '
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1] + "/programme/scripts/deliver")
