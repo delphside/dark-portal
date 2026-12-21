@@ -173,3 +173,21 @@ src = "deploy/systemd/dp-probe@.timer"
 dest = "/etc/systemd/system/dp-probe@{env}.timer"
 mode = "0644"
 enable = true
+
+# The stamped reference documents, in order, for the reference reviewer and the
+# weekly reference-review (programme docs 1.4): `files` are what `git log
+# <stamp>..HEAD --` takes, and `read` is what in them to compare the document with.
+[[documents.reference]]
+document = "docs/5.4.1-configuration.md"
+files = ["src/config.rs", "src/cli.rs", "src/settings/", "deploy/dp-run", "deploy/dp-adhoc", "deploy/systemd/", "turpin/hooks/"]
+read = "every `env::var` in `src/config.rs` and `src/cli.rs`; every `const` in `src/settings/`; the variables `deploy/dp-run`, `deploy/dp-adhoc` and the units in `deploy/systemd/` read or set; `turpin/hooks/settings.sh`"
+
+[[documents.reference]]
+document = "docs/5.4.2-storage-schema.md"
+files = ["sql/", "src/lake/", "src/migrate.rs", "src/collect/snapshot.rs", "src/items/", "src/export/", "src/daily/"]
+read = "`sql/migrations/*.sql` in order for the lake's tables; `sql/profiles.sql` and `src/lake/` for the views and macros; `src/collect/snapshot.rs` and `src/items/store.rs` for the bronze files' columns; `src/export/` for the export's files; `src/daily/push.rs` for the bucket's layout and `src/daily/expiry.rs` for what expiry deletes"
+
+[[documents.reference]]
+document = "docs/5.4.5-data-dictionary.md"
+files = ["src/types.rs", "src/collect/refresh.rs", "sql/migrations/"]
+read = "the types in `src/types.rs` and `ChangeKind` in `src/collect/refresh.rs`; every column `sql/migrations/*.sql` creates, against 5.4.2's tables"
