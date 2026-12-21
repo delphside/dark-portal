@@ -29,7 +29,7 @@
 # capabilities. Inside, DuckDB's `memory_limit` and `threads` come from
 # DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS, so a query it can spill spills
 # before the hard cap; a large table built by one statement grows past
-# memory_limit, so only the cap bounds it (docs/5.4.2 *Ad hoc session bounds*).
+# memory_limit, so only the cap bounds it (docs/5.2.7 *Ad hoc session bounds*).
 # `SET` cannot change them (`lock_configuration`). Once the lake is attached,
 # DuckDB's external access is turned off, so a query reads only the lake's data,
 # bronze and the spill folder (which holds the session's copy of the catalog),
