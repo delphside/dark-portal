@@ -53,7 +53,7 @@ These documents say how Dark Portal is built, run and shipped:
 | Document | Covers |
 | --- | --- |
 | [5.3.2 Operating](5.3.2-operating.md) | what a host holds, preparing a host, the `.env`, the secrets, the bucket's access, a failed job, an ad hoc session, job timings and `dp-run`'s exit statuses |
-| [5.3.3 Building, releasing and deploying](5.3.3-building-releasing-and-deploying.md) | what to type to build, release and deploy with Turpin, what each of Turpin's exits means and recovering a failed first deploy |
+| [5.3.3 Building, releasing and deploying](5.3.3-building-releasing-and-deploying.md) | what to type to build, release and deploy with Turpin, what each of Turpin's exits means and how to recover a failed first deploy |
 | [5.3.7 How building, releasing and deploying work](5.3.7-how-building-releasing-and-deploying-work.md) | where each part runs, the profile, a deploy on the host, the hooks, rollback, the host files, how a job learns its image and the deploy window |
 
 ## 5.4 Reference
