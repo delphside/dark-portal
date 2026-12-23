@@ -72,7 +72,7 @@ CREATE OR REPLACE TEMP MACRO default_n_of(hourly_sold) AS
 -- The average unit price of the cheapest n_units units listed at at_hour, held
 -- to two decimal places of copper and rounded half away from zero, with the
 -- units it covers: fewer than n_units where fewer are listed. Null where none
--- are listed. An n_units below 1, or not a whole number, is refused.
+-- are listed or the column cannot hold the price (fill_of). An n_units below 1, or not a whole number, is refused.
 CREATE OR REPLACE TEMP MACRO fill_price(item_id, at_hour, n_units) AS (
     WITH asked AS (
         SELECT CAST(n_units AS HUGEINT) AS n, n_units = CAST(n_units AS HUGEINT) AS whole
@@ -256,7 +256,9 @@ CREATE OR REPLACE TEMP MACRO window_fills(at_hour) AS TABLE
 -- (`net`). A quartile of n values lies a whole number of quarters of the way
 -- between two of them, and the fill prices have two decimal places, so four
 -- hold it exactly; `net` is exact too, and each of the others is rounded once,
--- half away from zero, as a cast from decimal to decimal rounds.
+-- half away from zero, as a cast from decimal to decimal rounds. DuckDB
+-- interpolates a quartile in floating point, so one above about 10^11 copper,
+-- the most a character holds, can be slightly out.
 CREATE OR REPLACE TEMP MACRO usual_prices(at_hour) AS TABLE
     SELECT item,
            CAST(quartile[2] AS DECIMAL(18, 2)) AS price,

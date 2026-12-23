@@ -605,8 +605,9 @@ fn opportunity_at_the_buy_line_is_listed_and_a_hundredth_over_it_is_not() {
 #[test]
 fn an_opportunitys_columns_are_the_worked_ones() {
     // TD-U. Below the usual price 1000 + 1500 + 500 units, the 700 at it not
-    // among them.
+    // among them, nor the hour before's.
     let screen = td_u_screen("columns");
+    screen.levels(1, 73, &[(1000, 1000, 1)]);
     screen.vendor_pays(1, "Flask", 0);
     assert_eq!(
         screen.only(
