@@ -18,6 +18,7 @@ Each task links to the section that covers it:
 | read what a Turpin exit means | [5.3.3 *What each exit means*](5.3.3-building-releasing-and-deploying.md#what-each-exit-means) |
 | recover a failed first deploy | [5.3.3 *After a failed first deploy*](5.3.3-building-releasing-and-deploying.md#after-a-failed-first-deploy) |
 | roll back | [5.3.3 *What to type*](5.3.3-building-releasing-and-deploying.md#what-to-type), and [5.3.7 *What a rollback can undo*](5.3.7-how-building-releasing-and-deploying-work.md#what-a-rollback-can-undo) |
+| import recipes or set an input | [5.3.2 *Giving `dp` a file or an input*](5.3.2-operating.md#giving-dp-a-file-or-an-input) |
 | look up a setting | [5.4.1 Configuration](5.4.1-configuration.md) |
 
 ## 5.1 Overview
@@ -45,6 +46,8 @@ These documents say what Dark Portal does with the data:
 | [5.2.6 Blizzard's refresh schedule](5.2.6-refresh-schedule.md) | the usual refresh time, a move of the schedule and the refresh probe |
 | [5.2.7 Ad hoc analysis](5.2.7-ad-hoc-analysis.md) | the copy of the catalog an ad hoc session reads, and the bounds the session runs under |
 | [5.2.8 The daily run](5.2.8-the-daily-run.md) | closing a day, the bucket's failures, clearing stale files and the daily deadline |
+| [5.2.9 Crafting margins](5.2.9-crafting-margins.md) | what an item costs to make, and what making it earns |
+| [5.2.10 Recipes and owner inputs](5.2.10-recipes-and-owner-inputs.md) | exporting the game's recipes, importing them, and setting what only the owner knows |
 
 ## 5.3 Development and operation
 
