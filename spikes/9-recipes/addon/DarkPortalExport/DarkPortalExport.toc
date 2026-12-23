@@ -1,7 +1,7 @@
-## Interface: 120000, 120001, 120005, 120007, 120100, 120105, 120107, 120200
+## Interface: 120107
 ## Title: Dark Portal Export
-## Notes: Writes the open profession's recipes to a file. Type /dpexport.
-## Version: trial 1
+## Notes: Writes the open profession's recipes to a file. Type /dpexport, or /dpexport all.
+## Version: trial 2
 ## SavedVariables: DarkPortalExportDB
 
 DarkPortalExport.lua

@@ -1,7 +1,11 @@
--- Dark Portal Export, trial 1 (dark-portal #9). Copies what the game says of
+-- Dark Portal Export, trial 2 (dark-portal #9). `/dpexport` copies what the game says of
 -- each recipe in the open profession window into DarkPortalExportDB, which the
 -- game writes to disk at /reload or logout. It records no character, realm or
 -- account name.
+--
+-- `/dpexport all` needs no profession. It asks for each recipe by number over
+-- the range that holds the recent expansions' recipes, and keeps the fields a
+-- crafting margin needs under DarkPortalExportDB.all.
 
 local PER_TICK = 25 -- recipes read in one tick, so that the game never freezes
 local TICK_SECONDS = 0.05
@@ -102,5 +106,128 @@ local function export()
     end)
 end
 
+-- The numbers to try. Cooking's Midnight recipes have ability numbers 52044 to
+-- 58519. Spell numbers are tried only where the ability numbers find too few.
+local ABILITIES = { 48000, 75000 }
+local SPELLS = { 1180000, 1330000 }
+local ABILITIES_PER_TICK, SPELLS_PER_TICK = 100, 500
+local ENOUGH = 500
+
+local function brief(id, info, schematic, failures)
+    local ui = C_TradeSkillUI
+    local tier = ask(failures, "GetProfessionInfoByRecipeID", ui, id) or {}
+    local spell = ask(failures, "GetSpellInfo", C_Spell, id) or {}
+    local slots = {}
+    for at, slot in ipairs(schematic.reagentSlotSchematics or {}) do
+        local items = {}
+        for n, reagent in ipairs(slot.reagents or {}) do
+            items[n] = reagent.itemID or reagent.currencyID or 0
+        end
+        slots[at] = {
+            units = slot.quantityRequired,
+            required = slot.required,
+            kind = slot.reagentType,
+            items = items,
+        }
+    end
+    return {
+        name = (info and info.name) or schematic.name,
+        ability = info and info.skillLineAbilityID,
+        learned = info and info.learned,
+        ranked = info and info.supportsQualities,
+        ranks = info and info.maxQuality,
+        tier = tier.professionID,
+        tierName = tier.professionName,
+        kind = schematic.recipeType,
+        item = schematic.outputItemID,
+        min = schematic.quantityMin,
+        max = schematic.quantityMax,
+        rankItems = ask(failures, "GetRecipeQualityItemIDs", ui, id),
+        castTime = spell.castTime,
+        slots = slots,
+    }
+end
+
+-- Calls `each` with every number from first to last, a batch at a time.
+local function sweep(first, last, batch, each, finish)
+    local at = first
+    C_Timer.NewTicker(TICK_SECONDS, function(ticker)
+        for _ = 1, batch do
+            if at > last then
+                ticker:Cancel()
+                finish()
+                return
+            end
+            each(at)
+            at = at + 1
+        end
+    end)
+end
+
+local function exportAll()
+    if running then
+        say("still reading; wait for it to finish.")
+        return
+    end
+    running = true
+    local ui, failures, recipes = C_TradeSkillUI, {}, {}
+    local count, noSchematic, sweptSpells = 0, 0, false
+
+    local function keep(id, info)
+        if recipes[id] then
+            return
+        end
+        local schematic = ask(failures, "GetRecipeSchematic", ui, id, false)
+        local slots = schematic and schematic.reagentSlotSchematics
+        if schematic and (schematic.outputItemID or (slots and #slots > 0)) then
+            recipes[id] = brief(id, info, schematic, failures)
+            count = count + 1
+        elseif info then
+            noSchematic = noSchematic + 1
+        end
+    end
+
+    local function finish()
+        running = false
+        local version, build = GetBuildInfo()
+        DarkPortalExportDB = DarkPortalExportDB or {}
+        DarkPortalExportDB.all = {
+            format = 2,
+            game = version .. "." .. build,
+            locale = GetLocale(),
+            readAt = GetServerTime(),
+            sweptSpells = sweptSpells,
+            noSchematic = noSchematic,
+            recipes = recipes,
+            failures = failures,
+        }
+        say(("done: %d recipes. Type /reload to write the file."):format(count))
+    end
+
+    say("reading every recent recipe; this takes about a minute...")
+    sweep(ABILITIES[1], ABILITIES[2], ABILITIES_PER_TICK, function(ability)
+        local info = ask(failures, "GetRecipeInfoForSkillLineAbility", ui, ability)
+        if info and info.recipeID then
+            keep(info.recipeID, info)
+        end
+    end, function()
+        if count >= ENOUGH then
+            finish()
+            return
+        end
+        sweptSpells = true
+        say(("%d recipes so far; trying another way, a little longer..."):format(count))
+        sweep(SPELLS[1], SPELLS[2], SPELLS_PER_TICK, function(id)
+            keep(id, nil)
+        end, finish)
+    end)
+end
+
 SLASH_DARKPORTALEXPORT1 = "/dpexport"
-SlashCmdList.DARKPORTALEXPORT = export
+SlashCmdList.DARKPORTALEXPORT = function(words)
+    if (words or ""):lower():match("^%s*all%s*$") then
+        exportAll()
+    else
+        export()
+    end
+end
