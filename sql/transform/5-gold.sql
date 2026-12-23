@@ -13,7 +13,8 @@
 --
 -- Reads:   next_live, marked (the live listings of the hour before),
 --          hour_event, current_hour, the vocabulary (kind_*()), held_hour,
---          gold.item_hour (earlier hours), default_n_of, units_taken and fill_of.
+--          gold.item_hour (earlier hours), default_n_window_hours(), default_n_of,
+--          units_taken and fill_of.
 -- Makes:   hour_level, hour_flow, hour_item, hour_default_n, hour_fill.
 
 -- Each distinct price an item lists, with the units and listings at it, and
