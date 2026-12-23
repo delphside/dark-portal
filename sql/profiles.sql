@@ -55,7 +55,9 @@ CREATE OR REPLACE TEMP MACRO units_taken(level_units, up_to_units, n_units) AS
 -- one impossible listing stops no hour. The rounding is integer arithmetic, so
 -- a half is never at the mercy of a float.
 CREATE OR REPLACE TEMP MACRO fill_of(total_cost, taken_units) AS
-    CASE WHEN taken_units > 0 AND total_cost < 9999999999999999 * taken_units THEN struct_pack(
+    CASE WHEN taken_units > 0
+          AND (2 * 100 * total_cost + taken_units) // (2 * taken_units) < 1000000000000000000
+    THEN struct_pack(
         price := CAST(
             CAST((2 * 100 * total_cost + taken_units) // (2 * taken_units) AS BIGINT) * 0.01
             AS DECIMAL(18, 2)),

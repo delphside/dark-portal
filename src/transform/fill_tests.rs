@@ -115,17 +115,17 @@ fn an_hour_held_without_a_row_for_the_item_counts_as_nothing_sold() {
 #[test]
 fn a_price_past_what_the_column_holds_is_no_fill_price_and_stops_no_hour() {
     let w = World::new("fill-too-dear");
-    let most = 9_999_999_999_999_998;
+    let most = 9_999_999_999_999_999;
     w.snapshot(0, &[anchor(), l(5, most, 1), l(6, most + 1, 1).item(3)]);
     run(&w);
     let lake = w.open();
-    assert_eq!(stored(&lake), ["0 1 9999999999999998.00 1"]);
+    assert_eq!(stored(&lake), ["0 1 9999999999999999.00 1"]);
     assert_eq!(
         texts(
             lake.connection(),
             "SELECT lowest, fill_price, fill_units FROM gold.item_hour WHERE item = 3"
         ),
-        ["{'lowest': 9999999999999999, 'fill_price': NULL, 'fill_units': NULL}"]
+        ["{'lowest': 10000000000000000, 'fill_price': NULL, 'fill_units': NULL}"]
     );
     assert_eq!(unlike_the_macros(&lake, 0), Vec::<String>::new());
 }
