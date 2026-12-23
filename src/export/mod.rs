@@ -213,6 +213,12 @@ fn write_all(
         clear_temporary(folder).map_err(|f| Box::new(carried(f, "clearing temporary files")))?;
     }
 
+    let shapes = HOUR_TABLES
+        .iter()
+        .map(|table| Ok((*table, columns(lake, &format!("gold.{table}"))?)))
+        .collect::<Result<Vec<_>, Failure>>()
+        .map_err(|f| Box::new(carried(f, "reading the tables' columns")))?;
+
     // An hour's failure is the hour's: the others are still written. A
     // fundamental one ends the run, since the next write would meet it again.
     let mut stopped = false;
@@ -225,9 +231,11 @@ fn write_all(
         }
         let started = clock.now();
         let mut wrote = false;
-        for table in HOUR_TABLES {
+        for (table, shape) in &shapes {
             let file = hour_file(data_dir, table, hour);
-            if file.exists() {
+            // A committed hour's rows never change, and a migration can change
+            // the table's columns.
+            if file.exists() && has_columns(lake, &file, shape) {
                 continue;
             }
             let select = format!(
@@ -369,13 +377,24 @@ fn columns(lake: &Lake, from: &str) -> Result<String, Failure> {
         .map_err(|e| lake_failure(&e.to_string(), "reading columns"))
 }
 
+/// `file` as a query reads it.
+fn parquet(file: &Path) -> String {
+    format!("read_parquet({})", quoted(&file.to_string_lossy()))
+}
+
+/// Whether `file` has the columns `shape`, as [`columns`] gives them. A file
+/// that cannot be read does not.
+fn has_columns(lake: &Lake, file: &Path, shape: &str) -> bool {
+    columns(lake, &parquet(file)).is_ok_and(|held| held == shape)
+}
+
 /// Whether `file` already holds exactly the rows and columns of `table`. A
 /// file that cannot be read is not the table's.
 fn holds(lake: &Lake, file: &Path, table: &str) -> bool {
-    let from = format!("read_parquet({})", quoted(&file.to_string_lossy()));
-    if !matches!((columns(lake, &from), columns(lake, table)), (Ok(a), Ok(b)) if a == b) {
+    if !columns(lake, table).is_ok_and(|shape| has_columns(lake, file, &shape)) {
         return false;
     }
+    let from = parquet(file);
     lake.connection()
         .query_row(
             &format!(

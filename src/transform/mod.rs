@@ -39,6 +39,8 @@
 
 pub(crate) mod bronze;
 #[cfg(test)]
+mod fill_tests;
+#[cfg(test)]
 mod gold_tests;
 mod hour;
 pub mod reference;

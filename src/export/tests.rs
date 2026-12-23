@@ -10,7 +10,7 @@ use super::*;
 use crate::collect::clock::FakeClock;
 use crate::collect::lock;
 use crate::error::{ErrorType, ExitStatus, Severity, exit_status};
-use crate::transform::test_support::{World, h, item_file, l};
+use crate::transform::test_support::{World, before_migration_7, h, item_file, l, texts as rows};
 
 /// Three hours of two items, run through the transform.
 fn world(name: &str) -> World {
@@ -58,19 +58,6 @@ fn files(w: &World) -> BTreeMap<String, (u64, u64)> {
 
 fn names(w: &World) -> Vec<String> {
     files(w).into_keys().collect()
-}
-
-/// The rows of a query, each as text, on a connection.
-fn rows(connection: &Connection, query: &str) -> Vec<String> {
-    connection
-        .prepare(&format!(
-            "SELECT CAST(t AS VARCHAR) FROM ({query}) t ORDER BY 1"
-        ))
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
 }
 
 /// The rows of an exported file, read by a DuckDB that knows nothing of the
@@ -569,6 +556,141 @@ fn exported_views_read_the_export_dir_variable_or_the_working_folder() {
         .unwrap();
     assert_eq!(working, ".", "unset, it is the working folder");
     assert_eq!(rows(&by_folder, query), expected);
+}
+
+/// A fresh DuckDB with only the export.
+fn client(w: &World) -> Connection {
+    let client = Connection::open_in_memory().unwrap();
+    client
+        .execute_batch(&format!(
+            "SET VARIABLE export_dir = {};",
+            quoted(&export_folder(w).to_string_lossy())
+        ))
+        .unwrap();
+    client
+        .execute_batch(&std::fs::read_to_string(export_folder(w).join("profiles.sql")).unwrap())
+        .unwrap();
+    client
+}
+
+#[test]
+fn export_profiles_sql_gives_the_screen_the_same_numbers_as_dp() {
+    // SC1, SC3, CL2: item 1 lists 200 units an hour at 10000, all sold by the
+    // next, so 200 an hour are; at the latest hour they are at 8000. A vendor
+    // pays 9000 for it. The settings are those `dp` ships and writes.
+    let w = World::new("export-screen");
+    let hours = i64::from(crate::settings::screen::LEAST_USUAL_PRICE_HOURS) + 4;
+    for n in 0..=hours {
+        let price = if n == hours { 8000 } else { 10_000 };
+        let id = 100 + u64::try_from(n).unwrap();
+        w.snapshot(n, &[l(1, 5, 1).item(2), l(id, price, 200)]);
+    }
+    item_file(
+        &w,
+        "2026-11-26T100000",
+        &[(
+            1,
+            "2026-11-26 10:00:00+00",
+            200,
+            Some(
+                r#"{"name":"Flask","item_class":{"name":"Consumable"},
+                    "item_subclass":{"name":"Flask"},"sell_price":9000,"purchase_price":0}"#,
+            ),
+        )],
+    );
+    let report = w.run();
+    assert_eq!(report.outcome, Severity::Ok, "{report:#?}");
+    assert_eq!(export_it(&w).outcome, Severity::Ok);
+    let lake = w.open();
+    let client = client(&w);
+    for (query, least) in [
+        ("SELECT * FROM opportunity", 1),
+        ("SELECT * FROM below_vendor", 1),
+        ("SELECT * FROM below_vendor_often", 1),
+        (
+            "SELECT item, hour, usual_price(item, hour) AS usual, dip_hours(item, hour) AS dips \
+             FROM gold.item_hour WHERE hour = latest_hour()",
+            2,
+        ),
+    ] {
+        let from_lake = rows(lake.connection(), query);
+        assert_eq!(from_lake.len(), least, "{query}");
+        assert_eq!(rows(&client, query), from_lake, "{query}");
+    }
+    let kind = rows(&client, "SELECT opportunity_kind, name FROM opportunity");
+    assert!(kind[0].contains("one-off") && kind[0].contains("Flask"));
+}
+
+#[test]
+fn export_profiles_sql_carries_every_settings_macro_once() {
+    let text = profiles_text();
+    for (name, value) in crate::lake::settings_macros() {
+        let made = format!("TEMP MACRO {name}() AS {value};");
+        assert_eq!(text.matches(&made).count(), 1, "{made}");
+        assert!(
+            PROFILES_SQL.contains(&format!("{name}()")),
+            "{name} is read"
+        );
+    }
+}
+
+// --------------------------------------------------------- after a migration
+
+#[test]
+fn export_rewrites_an_hour_file_whose_columns_differ_oldest_first() {
+    // IH3: an export written before migration 7. The hours' `item_hour` files
+    // are rewritten with the new columns null; the `price_level_hour` ones
+    // have the table's columns already.
+    let w = world("export-after-migration");
+    let lake = w.open();
+    before_migration_7(&lake);
+    let held = w.lock();
+    let data = &w.config.data_dir;
+    let first = export_with(&lake, data, &w.clock, &held, &publish);
+    assert!(first.errors.is_empty(), "{:?}", first.errors);
+    let before = files(&w);
+
+    lake.migrate(chrono::Utc::now()).unwrap();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let outcome = export_with(&lake, data, &w.clock, &held, &|l, f, s| {
+        asked.borrow_mut().push(f.to_owned());
+        publish(l, f, s)
+    });
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert_eq!(
+        *asked.borrow(),
+        [10, 11, 12].map(|n| hour_file(data, "item_hour", h(n)))
+    );
+    for n in [10, 11, 12] {
+        let file = hour_file(data, "item_hour", h(n));
+        assert_eq!(file_rows(&file), lake_rows(&w, "item_hour", h(n)));
+        assert!(file_rows(&file)[0].contains("'fill_price': NULL"));
+    }
+    let after = files(&w);
+    for (name, was) in &before {
+        assert_eq!(
+            after[name] == *was,
+            !name.starts_with("item_hour/"),
+            "{name}"
+        );
+    }
+
+    // Nothing differs now, so nothing is written.
+    let again = export_with(&lake, data, &w.clock, &held, &publish);
+    assert!(again.hours.is_empty() && again.rewritten.is_empty());
+    assert_eq!(files(&w), after);
+}
+
+#[test]
+fn export_rewrites_an_hour_file_it_cannot_read() {
+    let w = world("export-unreadable-hour");
+    export_it(&w);
+    let file = hour_file(&w.config.data_dir, "item_hour", h(11));
+    std::fs::write(&file, b"not parquet").unwrap();
+    let report = export_it(&w);
+    assert_eq!(report.outcome, Severity::Ok, "{report:?}");
+    assert_eq!(report.metadata["hours"], "1");
+    assert_eq!(file_rows(&file), lake_rows(&w, "item_hour", h(11)));
 }
 
 // ------------------------------------------------------------------- bound

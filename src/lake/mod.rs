@@ -14,6 +14,8 @@
 
 mod migrations;
 mod profiles;
+#[cfg(test)]
+mod screen_tests;
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +27,10 @@ use crate::settings::transform::{JOB_MEMORY_LIMIT, JOB_THREADS};
 
 pub use migrations::{Level, MIGRATIONS, Migration};
 pub(crate) use profiles::HOURS_PER_DAY;
+#[cfg(test)]
+pub(crate) use profiles::ITEM_HOUR_COLUMNS;
+#[cfg(test)]
+pub(crate) use profiles::settings_macros;
 pub use profiles::{PROFILES_SQL, settings_sql};
 
 /// Where a job's DuckDB connections spill what does not fit the memory limit:

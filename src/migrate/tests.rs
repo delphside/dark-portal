@@ -94,6 +94,19 @@ fn versions(v: &[u32]) -> Vec<serde_json::Value> {
 
 // `restore-state` leaves the catalog where `applied` is `[]`, so `[]` must mean
 // the catalog's bytes are unchanged.
+// Migration 7 (5.4.2 *gold*) on a lake an older `dp` left at 6, once.
+#[test]
+fn dp_migrate_applies_migration_7() {
+    let w = World::new("migration-7");
+    w.migrated_to(6);
+    let report = w.run(&w.args(&w.sum()));
+    assert_eq!(report.outcome, Severity::Ok, "{report:#?}");
+    assert_eq!(w.record_now().applied, Some(versions(&[7])));
+    let report = w.run(&w.args(&w.sum()));
+    assert_eq!(report.outcome, Severity::Ok, "{report:#?}");
+    assert_eq!(w.record_now().applied, Some(versions(&[])));
+}
+
 #[test]
 fn applied_is_empty_only_where_the_catalog_is_unchanged() {
     let a = Checksum::Sha256("a".repeat(64));
