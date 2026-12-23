@@ -421,12 +421,14 @@ fn rewrite_table(lake: &Lake, file: &Path, table: &str) -> Result<bool, Failure>
 ///
 /// The files are found under the variable `export_dir`, which a client sets
 /// to the export's folder before it loads this; unset, it is the working
-/// folder.
+/// folder. A table with a file for each hour is read by column name, because
+/// the files written before a migration and after it can lie side by side: one
+/// past the keep waits for `dp daily`, and one can fail to be rewritten.
 pub(crate) fn profiles_text() -> String {
-    let view = |schema: &str, name: &str, path: &str| {
+    let view = |schema: &str, name: &str, path: &str, options: &str| {
         format!(
             "CREATE OR REPLACE VIEW {schema}.{name} AS \
-             SELECT * FROM read_parquet(getvariable('export_dir') || '/{path}');\n"
+             SELECT * FROM read_parquet(getvariable('export_dir') || '/{path}'{options});\n"
         )
     };
     let mut text = String::from(
@@ -438,11 +440,21 @@ pub(crate) fn profiles_text() -> String {
          CREATE SCHEMA IF NOT EXISTS reference;\n",
     );
     for table in HOUR_TABLES {
-        text.push_str(&view("gold", table, &format!("{table}/*.parquet")));
+        text.push_str(&view(
+            "gold",
+            table,
+            &format!("{table}/*.parquet"),
+            ", union_by_name = true",
+        ));
     }
-    text.push_str(&view("gold", "item_day", "item_day.parquet"));
-    text.push_str(&view("reference", "item", "item.parquet"));
-    text.push_str(&view("reference", "refresh_move", "refresh_move.parquet"));
+    text.push_str(&view("gold", "item_day", "item_day.parquet", ""));
+    text.push_str(&view("reference", "item", "item.parquet", ""));
+    text.push_str(&view(
+        "reference",
+        "refresh_move",
+        "refresh_move.parquet",
+        "",
+    ));
     text.push('\n');
     text.push_str(&settings_sql());
     text.push('\n');

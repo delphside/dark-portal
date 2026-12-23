@@ -88,7 +88,7 @@ mod tests {
     use crate::lake::Backend;
     use crate::types::{Hour, SECONDS_PER_HOUR};
 
-    /// Hour 0 of the tests' own count: a few days into 2026.
+    /// Hour 0 of the tests' own count: 2027-01-15 08:00 UTC.
     const BASE: i64 = 500_000;
 
     fn lake(name: &str) -> (Lake, std::path::PathBuf) {

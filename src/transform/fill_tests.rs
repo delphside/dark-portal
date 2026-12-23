@@ -97,6 +97,40 @@ fn item_hour_fill_price_rounds_half_away_from_zero_to_two_decimals() {
 }
 
 #[test]
+fn an_hour_held_without_a_row_for_the_item_counts_as_nothing_sold() {
+    // Hours 1 to 5 count for hour 5. Item 1 has rows in the last two, 0 and 4
+    // sold, whose median is 2; with the three hours it has no row in it is 0.
+    let w = World::new("fill-no-row");
+    for n in 0..4 {
+        w.snapshot(n, &[anchor()]);
+    }
+    w.snapshot(4, &[anchor(), l(5, 100, 4)])
+        .snapshot(5, &[anchor()]);
+    run(&w);
+    let lake = w.open();
+    assert_eq!(stored(&lake), ["0 1 100.00 1", "1 1 NULL NULL"]);
+    assert_eq!(unlike_the_macros(&lake, 0), Vec::<String>::new());
+}
+
+#[test]
+fn a_price_past_what_the_column_holds_is_no_fill_price_and_stops_no_hour() {
+    let w = World::new("fill-too-dear");
+    let most = 9_999_999_999_999_998;
+    w.snapshot(0, &[anchor(), l(5, most, 1), l(6, most + 1, 1).item(3)]);
+    run(&w);
+    let lake = w.open();
+    assert_eq!(stored(&lake), ["0 1 9999999999999998.00 1"]);
+    assert_eq!(
+        texts(
+            lake.connection(),
+            "SELECT lowest, fill_price, fill_units FROM gold.item_hour WHERE item = 3"
+        ),
+        ["{'lowest': 9999999999999999, 'fill_price': NULL, 'fill_units': NULL}"]
+    );
+    assert_eq!(unlike_the_macros(&lake, 0), Vec::<String>::new());
+}
+
+#[test]
 fn stored_default_n_is_over_the_window_ending_at_the_hour() {
     // 3 sold in hour 1; gold holds an hour 167 before it, 500 sold, and one
     // 168 before it, 1000 sold. The window holds the first alone, so the

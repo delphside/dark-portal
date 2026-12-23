@@ -51,10 +51,11 @@ CREATE OR REPLACE TEMP MACRO units_taken(level_units, up_to_units, n_units) AS
 
 -- The average price of taken_units units that cost total_cost, held to two
 -- decimal places of copper and rounded half away from zero, with the units;
--- null for no units. The rounding is integer arithmetic, so a half is never at
--- the mercy of a float.
+-- null for no units, and for a price past what DECIMAL(18, 2) holds, so that
+-- one impossible listing stops no hour. The rounding is integer arithmetic, so
+-- a half is never at the mercy of a float.
 CREATE OR REPLACE TEMP MACRO fill_of(total_cost, taken_units) AS
-    CASE WHEN taken_units > 0 THEN struct_pack(
+    CASE WHEN taken_units > 0 AND total_cost < 9999999999999999 * taken_units THEN struct_pack(
         price := CAST(
             CAST((2 * 100 * total_cost + taken_units) // (2 * taken_units) AS BIGINT) * 0.01
             AS DECIMAL(18, 2)),
@@ -118,15 +119,17 @@ CREATE OR REPLACE TEMP MACRO default_n(item_id, at_hour) AS (
 -- which the item has no row counts, and it sold nothing in it; an item with no
 -- row in any of them has none here.
 CREATE OR REPLACE TEMP MACRO turnover(at_hour) AS TABLE
+    WITH asked AS (SELECT at_hour AS asked_hour)
     SELECT flow.item, sum(flow.sold_estimate_units) AS sold,
            any_value(counted.hours) AS hours_counted
-    FROM gold.item_hour flow
+    FROM asked
+    CROSS JOIN gold.item_hour flow
     CROSS JOIN (
         SELECT count(*) AS hours
-        FROM held_hour held
-        WHERE in_window(held.hour, at_hour, turnover_window_hours()) AND held.span = 1
+        FROM asked CROSS JOIN held_hour held
+        WHERE in_window(held.hour, asked_hour, turnover_window_hours()) AND held.span = 1
     ) counted
-    WHERE in_window(flow.hour, at_hour, turnover_window_hours()) AND flow.span = 1
+    WHERE in_window(flow.hour, asked_hour, turnover_window_hours()) AND flow.span = 1
     GROUP BY flow.item;
 
 -- The depth ladder of an item at at_hour: each price from the lowest up, with
@@ -137,18 +140,19 @@ CREATE OR REPLACE TEMP MACRO turnover(at_hour) AS TABLE
 -- stops at the first price whose hours reach the cut-off, which it shows, or
 -- at the last price.
 CREATE OR REPLACE TEMP MACRO depth_ladder(item_id, at_hour) AS TABLE
-    WITH levels AS (
+    WITH asked AS (SELECT item_id AS asked_item, at_hour AS asked_hour),
+    levels AS (
         SELECT lvl.unit_price, lvl.units,
                CAST(sum(lvl.units) OVER (ORDER BY lvl.unit_price) AS UBIGINT) AS units_at_or_below
-        FROM gold.price_level_hour lvl
-        WHERE lvl.item = item_id AND lvl.hour = at_hour
+        FROM asked CROSS JOIN gold.price_level_hour lvl
+        WHERE lvl.item = asked_item AND lvl.hour = asked_hour
     ),
     -- One row, whether or not the item sold: DuckDB allows only an inner join
     -- on a caller's column.
     sales AS (
         SELECT any_value(moved.sold) AS sold, any_value(moved.hours_counted) AS hours_counted
-        FROM turnover(at_hour) moved
-        WHERE moved.item = item_id
+        FROM asked CROSS JOIN turnover((SELECT asked_hour FROM asked)) moved
+        WHERE moved.item = asked_item
     ),
     timed AS (
         SELECT level.*,
@@ -170,12 +174,14 @@ CREATE OR REPLACE TEMP MACRO depth_ladder(item_id, at_hour) AS TABLE
     ORDER BY unit_price;
 
 -- Each item's hours, with its name: the lowest price, the units listed and
--- the flows of every hour held in gold. The fill price and the ladder of an
--- hour are fill_price and depth_ladder at it.
+-- the flows of every hour held in gold, and the fill price at the hour's
+-- default N. The fill price at another N and the ladder of an hour are
+-- fill_price and depth_ladder at it.
 CREATE OR REPLACE TEMP VIEW hourly_history AS
 SELECT i.item, coalesce(r.name, CAST(i.item AS VARCHAR)) AS name, i.hour, i.lowest,
        i.units_listed, i.listings, i.posted_units, i.sold_floor_units,
-       i.sold_estimate_units, i.expired_units, i.cancelled_units, i.span
+       i.sold_estimate_units, i.expired_units, i.cancelled_units, i.span,
+       i.default_n, i.fill_price, i.fill_units
 FROM gold.item_hour i
 LEFT JOIN reference.item r ON r.item = i.item;
 
@@ -235,9 +241,10 @@ LEFT JOIN totals t ON t.item = p.item;
 -- at_hour, and whether each is a counting hour: one whose fill price covers
 -- its own default N in full.
 CREATE OR REPLACE TEMP MACRO window_fills(at_hour) AS TABLE
+    WITH asked AS (SELECT at_hour AS asked_hour)
     SELECT hist.item, hist.hour, hist.fill_price, hist.fill_units >= hist.default_n AS counting
-    FROM gold.item_hour hist
-    WHERE in_window(hist.hour, at_hour, usual_price_window_hours())
+    FROM asked CROSS JOIN gold.item_hour hist
+    WHERE in_window(hist.hour, asked_hour, usual_price_window_hours())
       AND hist.fill_price IS NOT NULL;
 
 -- Each item's usual price at at_hour and what the screen derives from it, for
@@ -258,7 +265,7 @@ CREATE OR REPLACE TEMP MACRO usual_prices(at_hour) AS TABLE
            hours
     FROM (
         SELECT item,
-               quantile_cont(CAST(fill_price AS DECIMAL(18, 4)), [0.25, 0.5, 0.75]) AS quartile,
+               quantile_cont(CAST(fill_price AS DECIMAL(22, 4)), [0.25, 0.5, 0.75]) AS quartile,
                CAST(count(*) AS UINTEGER) AS hours
         FROM window_fills(at_hour)
         WHERE counting
@@ -271,28 +278,30 @@ CREATE OR REPLACE TEMP MACRO usual_prices(at_hour) AS TABLE
 -- fill price and is not one, how many had a fill price at or below at_hour's
 -- buy line (`hours`), and how many there are (`compared`).
 CREATE OR REPLACE TEMP MACRO window_dips(at_hour) AS TABLE
+    WITH asked AS (SELECT at_hour AS asked_hour)
     SELECT fills.item,
            CAST(count(*) FILTER (WHERE fills.fill_price <= usual.buy_line) AS UINTEGER) AS hours,
            CAST(count(*) AS UINTEGER) AS compared
-    FROM window_fills(at_hour) fills
-    JOIN usual_prices(at_hour) usual ON usual.item = fills.item
-    WHERE fills.counting OR hour_number(fills.hour) = hour_number(at_hour)
+    FROM asked
+    CROSS JOIN window_fills((SELECT asked_hour FROM asked)) fills
+    JOIN usual_prices((SELECT asked_hour FROM asked)) usual ON usual.item = fills.item
+    WHERE fills.counting OR hour_number(fills.hour) = hour_number(asked_hour)
     GROUP BY fills.item;
 
 -- The usual price of one item at at_hour: null where it has none.
 CREATE OR REPLACE TEMP MACRO usual_price(item_id, at_hour) AS (
-    SELECT struct_pack(price := found.price, p25 := found.p25, p75 := found.p75,
-                       hours := found.hours)
-    FROM usual_prices(at_hour) found
-    WHERE found.item = item_id
+    SELECT struct_pack(price := asked_usual.price, p25 := asked_usual.p25,
+                       p75 := asked_usual.p75, hours := asked_usual.hours)
+    FROM usual_prices(at_hour) asked_usual
+    WHERE asked_usual.item = item_id
 );
 
 -- The dip hours and hours compared of one item at at_hour: null where it has
 -- no usual price.
 CREATE OR REPLACE TEMP MACRO dip_hours(item_id, at_hour) AS (
-    SELECT struct_pack(hours := found.hours, compared := found.compared)
-    FROM window_dips(at_hour) found
-    WHERE found.item = item_id
+    SELECT struct_pack(hours := asked_dips.hours, compared := asked_dips.compared)
+    FROM window_dips(at_hour) asked_dips
+    WHERE asked_dips.item = item_id
 );
 
 -- The opportunities at the latest hour, ranked by margin: the high-volume
@@ -311,7 +320,7 @@ WITH priced AS (
     JOIN turnover(latest_hour()) sales ON sales.item = now.item
     WHERE now.hour = latest_hour()
       AND now.fill_price <= usual.buy_line
-      AND CAST(sales.sold AS DECIMAL(18, 0)) * usual.price
+      AND CAST(sales.sold AS DECIMAL(20, 0)) * usual.price
           >= least_gold_per_hour() * sales.hours_counted
 ),
 cheaper AS (
@@ -325,12 +334,12 @@ SELECT p.item, coalesce(r.name, CAST(p.item AS VARCHAR)) AS name, p.hour,
        p.fill_price, p.fill_units, p.default_n,
        p.usual_price, p.usual_p25, p.usual_p75, p.buy_line,
        CAST(p.unrounded_margin AS DECIMAL(18, 2)) AS margin_per_unit,
-       CAST(p.unrounded_margin * CAST(p.fill_units AS DECIMAL(12, 0)) AS DECIMAL(18, 2)) AS margin,
+       CAST(p.unrounded_margin * CAST(p.fill_units AS DECIMAL(12, 0)) AS DECIMAL(38, 2)) AS margin,
        CAST(p.usual_p25 - p.fill_price AS DOUBLE)
            / nullif(CAST(p.usual_p75 - p.usual_p25 AS DOUBLE), 0) AS below_range,
        CAST(p.usual_p75 - p.usual_p25 AS DOUBLE) / CAST(p.usual_price AS DOUBLE) AS volatility,
        CAST(p.sold AS DOUBLE) / p.hours_counted AS hourly_sales_units,
-       CAST(p.sold * p.usual_price AS DOUBLE) / p.hours_counted AS hourly_sales_copper,
+       CAST(p.sold AS DOUBLE) * CAST(p.usual_price AS DOUBLE) / p.hours_counted AS hourly_sales_copper,
        CAST(coalesce(c.units, 0) AS DOUBLE) * p.hours_counted / p.sold AS resell_hours,
        d.hours AS dip_hours, d.compared AS hours_compared,
        CASE WHEN d.hours >= lasting_dip_share() * d.compared THEN 'lasting' ELSE 'one-off' END

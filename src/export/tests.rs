@@ -682,6 +682,39 @@ fn export_rewrites_an_hour_file_whose_columns_differ_oldest_first() {
 }
 
 #[test]
+fn client_reads_files_from_before_a_migration_beside_those_after_it() {
+    // One hour's file is past the keep, so that no run rewrites it, and one
+    // cannot be rewritten.
+    let w = world("export-mixed");
+    let lake = w.open();
+    before_migration_7(&lake);
+    let held = w.lock();
+    let data = &w.config.data_dir;
+    export_with(&lake, data, &w.clock, &held, &publish);
+    let old = std::fs::read(hour_file(data, "item_hour", h(10))).unwrap();
+    let past = hour_file(data, "item_hour", h(10 - 24 * 40));
+    std::fs::write(&past, &old).unwrap();
+
+    lake.migrate(chrono::Utc::now()).unwrap();
+    let outcome = export_with(&lake, data, &w.clock, &held, &|l, f, s| {
+        if f == hour_file(data, "item_hour", h(11)) {
+            return Err(Failure::blip("TEST", "not now", None));
+        }
+        publish(l, f, s)
+    });
+    assert_eq!(outcome.errors.len(), 1);
+    assert_eq!(std::fs::read(&past).unwrap(), old);
+
+    let client = client(&w);
+    assert_eq!(rows(&client, "SELECT * FROM profile").len(), 2);
+    for view in ["opportunity", "below_vendor", "below_vendor_often"] {
+        assert_eq!(rows(&client, &format!("SELECT * FROM {view}")).len(), 0);
+    }
+    let nulls = "SELECT * FROM gold.item_hour WHERE fill_price IS NULL";
+    assert_eq!(rows(&client, nulls).len(), 8);
+}
+
+#[test]
 fn export_rewrites_an_hour_file_it_cannot_read() {
     let w = world("export-unreadable-hour");
     export_it(&w);

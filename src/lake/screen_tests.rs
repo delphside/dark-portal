@@ -12,7 +12,7 @@ use super::{Backend, ITEM_HOUR_COLUMNS, Lake};
 use crate::collect::snapshot::timestamp;
 use crate::types::Hour;
 
-/// Hour 0 of the tests' own count: a few days into 2026.
+/// Hour 0 of the tests' own count: 2027-01-15 08:00 UTC.
 const BASE: i64 = 500_000;
 
 /// The settings the worked datasets were worked at.
@@ -658,7 +658,7 @@ fn opportunity_has_the_data_dictionarys_names_and_types() {
         "item UINTEGER; name VARCHAR; hour TIMESTAMP WITH TIME ZONE; \
          fill_price DECIMAL(18,2); fill_units UBIGINT; default_n UINTEGER; \
          usual_price DECIMAL(18,2); usual_p25 DECIMAL(18,2); usual_p75 DECIMAL(18,2); \
-         buy_line DECIMAL(18,2); margin_per_unit DECIMAL(18,2); margin DECIMAL(18,2); \
+         buy_line DECIMAL(18,2); margin_per_unit DECIMAL(18,2); margin DECIMAL(38,2); \
          below_range DOUBLE; volatility DOUBLE; hourly_sales_units DOUBLE; \
          hourly_sales_copper DOUBLE; resell_hours DOUBLE; dip_hours UINTEGER; \
          hours_compared UINTEGER; opportunity_kind VARCHAR"
@@ -691,6 +691,64 @@ fn buy_line_and_margins_are_rounded_once_from_the_unrounded_usual_price() {
         screen.only("usual_price, buy_line, margin_per_unit, margin"),
         ["1000.01", "900.00", "50.00", "50004.75"]
     );
+}
+
+#[test]
+fn an_absurd_price_leaves_the_other_opportunities_shown() {
+    // Item 2 was listed at 10^15 copper, 10,000 times the most gold a
+    // character holds, and 4 billion of it sold each hour.
+    let screen = Screen::worked("absurd");
+    let absurd: i64 = 1_000_000_000_000_000;
+    let sold = 4_000_000_000;
+    screen.seed(&steady(1, 73, 74, 1000));
+    screen.listed(full(74, 0), &[(500, 1000)]);
+    let rows: Vec<Row> = (0..74).map(|n| full(n, absurd).item(2).of(sold)).collect();
+    screen.seed(&rows);
+    screen.listed(full(74, 0).item(2).of(sold), &[(500, 4_000_000_000)]);
+    assert_eq!(
+        screen.columns("item, margin", "opportunity"),
+        [["2", "3799999999998000000000000.00"], ["1", "450000.00"]]
+    );
+    let copper = &screen.columns("hourly_sales_copper", "opportunity WHERE item = 2")[0][0];
+    close(copper.parse().unwrap(), 4e24);
+}
+
+#[test]
+fn macros_read_their_arguments_in_the_callers_scope() {
+    // With no qualifier, and under aliases the macros use inside.
+    let screen = Screen::worked("scope");
+    screen.execute("CREATE OR REPLACE TEMP MACRO least_usual_price_hours() AS 3;");
+    for (item, price, sold) in [(1, 1000, 4), (2, 2000, 1)] {
+        let rows: Vec<Row> = (0..4)
+            .map(|n| full(n, price).item(item).of(3).sold(sold))
+            .collect();
+        screen.seed(&rows);
+        screen.listed(full(4, 0).item(item).of(3).sold(sold), &[(100, 3)]);
+    }
+    for alias in [
+        "", "moved", "flow", "hist", "fills", "usual", "found", "counted",
+    ] {
+        let of = |column: &str| {
+            if alias.is_empty() {
+                column.to_owned()
+            } else {
+                format!("{alias}.{column}")
+            }
+        };
+        let (item, hour) = (of("item"), of("hour"));
+        assert_eq!(
+            screen.ask(&format!(
+                "SELECT CAST({item} AS VARCHAR), \
+                 CAST(usual_price({item}, {hour})['price'] AS VARCHAR), \
+                 CAST(dip_hours({item}, {hour})['hours'] AS VARCHAR), \
+                 CAST((SELECT max(hours) FROM depth_ladder({item}, {hour})) AS VARCHAR) \
+                 FROM gold.item_hour {alias} WHERE {hour} = latest_hour() ORDER BY {item}"
+            )),
+            // 3 units at 4 an hour, and at 1 an hour.
+            [["1", "1000.00", "1", "0.75"], ["2", "2000.00", "1", "3.0"]],
+            "{alias}"
+        );
+    }
 }
 
 #[test]
