@@ -24,8 +24,8 @@
 -- that a caller's own would not, since a caller's argument such as `i.item`
 -- is read where the macro's tables are in scope.
 
--- The hours since the epoch of an hour: the one place an hour becomes a
--- number.
+-- The hours since the epoch of an hour: the one place in this file that an hour
+-- becomes a number.
 CREATE OR REPLACE TEMP MACRO hour_number(x) AS CAST(epoch_ms(x) // 3600000 AS BIGINT);
 
 -- The hours held, as gold shows them: an hour any item has a row for. A
@@ -197,7 +197,7 @@ FROM gold.item_day d
 LEFT JOIN reference.item r ON r.item = d.item;
 
 -- Each item at the latest hour: the reference columns (the name is the item's
--- ID until a response arrives), the lowest price, the units listed, the
+-- ID until a response gives one), the lowest price, the units listed, the
 -- default N, the fill price at it with the units it covers, and each flow's
 -- total over every hour held in the turnover window, a missed hour counting
 -- for nothing. A total is null where the window holds no figure for it.

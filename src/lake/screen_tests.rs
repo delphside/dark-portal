@@ -538,6 +538,9 @@ fn usual_price_counts_the_hour_after_a_gap() {
     let missed = usize::try_from(window / 2).unwrap();
     rows[missed + 1].span = Some(2);
     rows.remove(missed);
+    // The window's first hour is the first collected, whose span is null.
+    rows.remove(0);
+    rows[0].span = None;
     screen.seed(&rows);
     assert_eq!(screen.usual(1, window)[3], (window - 1).to_string());
 }
@@ -638,6 +641,24 @@ fn an_opportunitys_columns_are_the_worked_ones() {
     close(screen.number("hourly_sales_units"), 1000.0);
     close(screen.number("hourly_sales_copper"), 1_050_000.0);
     close(screen.number("resell_hours"), 3.0);
+}
+
+#[test]
+fn opportunity_is_screened_at_a_latest_hour_after_a_gap() {
+    // TD-U with one hour missed on each side of its median, which stays.
+    let screen = td_u_screen("latest-after-gap");
+    for missed in [35, 73] {
+        screen.execute(&format!(
+            "DELETE FROM gold.item_hour WHERE hour = {}; \
+             UPDATE gold.item_hour SET span = 2 WHERE hour = {};",
+            at(missed),
+            at(missed + 1)
+        ));
+    }
+    assert_eq!(
+        screen.only("item, usual_price, hours_compared"),
+        ["1", "1050.00", "73"]
+    );
 }
 
 #[test]
@@ -1066,16 +1087,23 @@ fn below_vendor_often_counts_the_hours_and_their_units_and_ranks_by_hours() {
     let last = screen.window();
     // Another item holds every hour.
     screen.seed(&steady(9, last, last + 1, 5));
-    let hour = |item: u32, n: i64, levels: &[(u64, u32, u32)]| {
-        screen.seed(&[full(n, 1).item(item).lowest(levels.first().map(|l| l.0))]);
+    let row = |row: Row, levels: &[(u64, u32, u32)]| {
+        let (item, n) = (row.item, row.n);
+        screen.seed(&[row.lowest(levels.first().map(|l| l.0))]);
         screen.levels(item, n, levels);
     };
+    let hour = |item: u32, n: i64, levels: &[(u64, u32, u32)]| row(full(n, 1).item(item), levels);
     hour(1, 0, &[(400, 9, 1)]);
-    hour(1, 1, &[(400, 3, 1), (450, 2, 1), (500, 70, 1)]);
-    hour(1, 2, &[(400, 5, 1), (600, 70, 1)]);
+    // Every hour held counts: the first collected, one after a gap and one
+    // with fewer units listed than its default N.
+    row(
+        full(1, 1).span(None),
+        &[(400, 3, 1), (450, 2, 1), (500, 70, 1)],
+    );
+    row(full(2, 1).span(Some(2)), &[(400, 5, 1), (600, 70, 1)]);
     hour(1, 3, &[(500, 70, 1)]);
     screen.seed(&[full(4, 0).sold_out()]);
-    hour(1, last, &[(400, 3, 1)]);
+    row(full(last, 1).covering(3), &[(400, 3, 1)]);
     for n in 1..6 {
         hour(5, n, &[(1, 1, 1)]);
         hour(6, n, &[(1, 1, 1)]);

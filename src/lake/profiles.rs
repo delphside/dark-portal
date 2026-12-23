@@ -632,6 +632,8 @@ mod tests {
     fn depth_ladder_accumulates_units_at_or_below_each_price() {
         let (lake, _dir) = lake("ladder-cum");
         td_j(&lake);
+        // Another hour's levels are not the ladder's.
+        insert_levels(&lake, 1, 1, &[(50, 7)]);
         insert_hours(&lake, &series(1, 0..24, 2));
         let rows = ladder(&lake, 1, 0);
         assert_eq!(

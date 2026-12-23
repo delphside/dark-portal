@@ -8,11 +8,12 @@
 -- from the hour's events. The first hour collected writes no events, so its
 -- flows are null, not 0. The default N and the fill price are the measures of
 -- sql/profiles.sql, whose macros hold the arithmetic; they are worked out here
--- over the hour's own rows, before those are in gold.
+-- from the hour's own rows, before those are in gold, and the default N also
+-- from the sold estimates gold holds for the earlier hours of its window.
 --
 -- Reads:   next_live, marked (the live listings of the hour before),
 --          hour_event, current_hour, the vocabulary (kind_*()), held_hour,
---          default_n_of, units_taken and fill_of.
+--          gold.item_hour (earlier hours), default_n_of, units_taken and fill_of.
 -- Makes:   hour_level, hour_flow, hour_item, hour_default_n, hour_fill.
 
 -- Each distinct price an item lists, with the units and listings at it, and

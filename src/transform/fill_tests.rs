@@ -87,17 +87,25 @@ fn item_hour_stores_the_default_n_and_the_fill_price_at_it() {
 }
 
 #[test]
-fn sales_over_a_gap_are_left_out_of_the_default_n_stored_after_it() {
-    // 2 sold in hour 1 and 40 over the gap: 2, where the median of both is 21.
+fn sales_over_a_gap_are_left_out_of_the_default_n_stored_from_then_on() {
+    // 2 sold in hour 1, 40 over the gap and 9 in hour 4. At hour 3 it is 2,
+    // where the median with the 40 is 21; at hour 4 that of 2 and 9, rounded
+    // up, where with the 40 it is 9.
     let w = World::new("fill-gap");
     w.snapshot(0, &[anchor(), l(5, 100, 2)])
         .snapshot(1, &[anchor(), l(11, 100, 40)])
-        .snapshot(3, &[anchor(), l(12, 100, 9)]);
+        .snapshot(3, &[anchor(), l(12, 100, 9)])
+        .snapshot(4, &[anchor(), l(13, 100, 50)]);
     run(&w);
     let lake = w.open();
     assert_eq!(
         stored(&lake),
-        ["0 1 100.00 1", "1 2 100.00 2", "3 2 100.00 2"]
+        [
+            "0 1 100.00 1",
+            "1 2 100.00 2",
+            "3 2 100.00 2",
+            "4 6 100.00 6"
+        ]
     );
     assert_eq!(unlike_the_macros(&lake, 0), Vec::<String>::new());
 }
