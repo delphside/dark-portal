@@ -13,9 +13,10 @@
 # weekly digest reads every record with the programme's current review model,
 # so that is the one a record must satisfy, and `PROGRAMME_CONFIG` names that
 # checkout's programme file. It is given the pull request's own reference, and
-# refuses a record written for another change. The body comes from the event and the changed
-# files from the REST API, which the token's `pull-requests: read` allows. The
-# workflow does only the mechanics: the rules are in the script. A pull
+# refuses a record written for another change. The body comes from the event's
+# file, because Linux refuses an environment variable of 128 KiB and a body can
+# be longer. The changed files come from the REST API, which the token's
+# `pull-requests: read` allows. The workflow does only the mechanics: the rules are in the script. A pull
 # request a bot opened owes no record, and is skipped; a required check treats
 # a skipped job as passing.
 name: Review record
@@ -50,14 +51,13 @@ jobs:
       - name: Check the record
         shell: bash
         env:
-          BODY: ${{ github.event.pull_request.body }}
           GH_TOKEN: ${{ github.token }}
           PROGRAMME_CONFIG: .programme-live/config/programme.toml
         run: |
           gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[] | .filename, (.previous_filename // empty)' > files.txt
           set -o pipefail
           status=0
-          printf '%s\n' "$BODY" | python3 .programme-live/scripts/board/board-review-record.py --files-from files.txt --ref "${{ github.repository }}#${{ github.event.pull_request.number }}" --exit-code | tee report.txt || status=$?
+          jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" | python3 .programme-live/scripts/board/board-review-record.py --files-from files.txt --ref "${{ github.repository }}#${{ github.event.pull_request.number }}" --exit-code | tee report.txt || status=$?
           { echo '### Review record'; echo; sed 's/^/    /' report.txt; } >> "$GITHUB_STEP_SUMMARY"
           sed -n 's/^WARN /::error title=Review record::/p' report.txt
           exit "$status"
