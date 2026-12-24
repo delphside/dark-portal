@@ -50,6 +50,12 @@ pub fn copy_path(data_dir: &Path) -> PathBuf {
 /// daily sweep spares a stale folder whose lock it cannot take.
 pub(crate) const SESSION_LOCK: &str = "session.lock";
 
+/// Where `deploy/dp-run` mounts the environment's folder of the ad hoc spill
+/// filesystem in `dp daily`'s container, which repeats this path: the sweep
+/// reads it as well as the data folder's spill root (docs/5.3.4 *Large
+/// tables*). Where nothing is mounted, there is nothing to sweep.
+pub(crate) const SPILL_MOUNT: &str = "/adhoc-spill";
+
 /// Whether `name`, in the copy's folder, is a temporary file of a run that was
 /// writing the copy.
 pub(crate) fn is_temporary(name: &str) -> bool {

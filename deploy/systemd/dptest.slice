@@ -1,0 +1,12 @@
+[Unit]
+Description=Dark Portal's memory tests: a slice small enough to press without hanging the host
+Documentation=https://github.com/delphside/dark-portal/blob/main/docs/5.3.4-production-environment.md
+# For the tests that press memory only (#76's T3 to T5): put in
+# /etc/systemd/system by hand on non-production for the sitting and removed
+# after it. `dp-host-install` never installs it.
+
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=0.75G
+MemoryMax=1G
+MemorySwapMax=0.5G

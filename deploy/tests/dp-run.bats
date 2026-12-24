@@ -61,7 +61,10 @@ DOCKER
     echo "finished" > "$run_folder/state"
     : > "$dir/test.env"
     export DP_ENV_FILE="$dir/test.env" DP_RUN_USER=1000:1000
-    export DP_CONTAINER_MEMORY=5g DP_DATA_DIR="$dir/data" DP_LOCK_FILE="$dir/dp.lock"
+    export DP_CONTAINER_MEMORY=5g DP_CONTAINER_SWAP=1g DP_DATA_DIR="$dir/data" DP_LOCK_FILE="$dir/dp.lock"
+    # The environment's folder of the ad hoc spill filesystem, which `daily` mounts.
+    export DP_ADHOC_SPILL_DIR="$dir/spill-fs"
+    mkdir -p "$DP_ADHOC_SPILL_DIR/test"
     export DP_BLIZZARD_CLIENT_SECRET_FILE="$dir/secret"
 }
 
@@ -193,7 +196,7 @@ runs() {
 }
 
 @test "a setting dp-run needs that is missing exits 2, the bucket's secret file included" {
-    for variable in DP_ENV_FILE DP_RUN_USER DP_CONTAINER_MEMORY DP_DATA_DIR \
+    for variable in DP_ENV_FILE DP_RUN_USER DP_CONTAINER_MEMORY DP_CONTAINER_SWAP DP_DATA_DIR \
         DP_LOCK_FILE DP_BLIZZARD_CLIENT_SECRET_FILE; do
         (
             unset "$variable"
@@ -407,4 +410,51 @@ runs() {
     [ "$status" -eq 2 ]
     [[ "$output" == *"TURPIN_IMAGE_DP is set in"* ]]
     [ ! -f "$FAKE_LOG" ]
+}
+
+@test "every container is in dp.slice, with --memory-swap the cap plus DP_CONTAINER_SWAP in bytes" {
+    dp_run hourly
+    [ "$status" -eq 0 ]
+    run_args | grep -x -A1 -- '--cgroup-parent' | grep -qx 'dp.slice'
+    run_args | grep -x -A1 -- '--memory' | grep -qx '5g'
+    run_args | grep -x -A1 -- '--memory-swap' | grep -qx "$((6 * 1073741824))"
+    DP_CONTAINER_MEMORY=4.5g DP_CONTAINER_SWAP=512M dp_run hourly
+    [ "$status" -eq 0 ]
+    run_args 2 | grep -x -A1 -- '--memory-swap' | grep -qx "$((4831838208 + 536870912))"
+}
+
+@test "a missing DP_CONTAINER_SWAP, or a memory setting that is not a size, exits 2 with no container run" {
+    DP_CONTAINER_SWAP="" dp_run hourly
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"DP_CONTAINER_SWAP is not set"* ]]
+    DP_CONTAINER_SWAP="1 gigabyte" dp_run hourly
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"DP_CONTAINER_SWAP is not a size"* ]]
+    DP_CONTAINER_MEMORY="lots" dp_run hourly
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"DP_CONTAINER_MEMORY is not a size"* ]]
+    [ ! -f "$FAKE_LOG" ]
+}
+
+@test "dp daily is given the environment's folder of the ad hoc spill filesystem, at the path its sweep reads" {
+    dp_run daily
+    [ "$status" -eq 0 ]
+    run_args | grep -qx -- "$DP_ADHOC_SPILL_DIR/test:/adhoc-spill"
+    # No other job is given it, and none needs the setting.
+    dp_run hourly
+    run_args 2 | grep -q 'adhoc-spill' && return 1
+    (unset DP_ADHOC_SPILL_DIR; dp_run hourly; [ "$status" -eq 0 ])
+}
+
+@test "dp daily without DP_ADHOC_SPILL_DIR exits 2, and without the environment's folder in it runs with a warning and no mount" {
+    run env -u DP_ADHOC_SPILL_DIR "$BATS_TEST_DIRNAME/../dp-run" daily
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"DP_ADHOC_SPILL_DIR is not set"* ]]
+    rmdir "$DP_ADHOC_SPILL_DIR/test"
+    dp_run daily
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"warning"*"spill folder"*"does not exist"* ]]
+    [ -f "$FAKE_LOG" ]
+    run_args | grep -q 'adhoc-spill' && return 1
+    return 0
 }

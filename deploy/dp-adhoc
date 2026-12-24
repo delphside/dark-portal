@@ -20,12 +20,16 @@
 # writes; the shared copy's folder is not mounted.
 #
 # The container is bounded by the operating system, not by what is typed in it:
-# `--memory` and `--memory-swap` from DP_ADHOC_CONTAINER_MEMORY (its own cap,
-# not the jobs'), `--oom-score-adj 1000` so that under host memory pressure the
-# kernel kills the session before a job, `--pids-limit`, `--cpus` from
+# `--memory` from DP_ADHOC_CONTAINER_MEMORY (its own cap, not the jobs') and
+# `--memory-swap` that plus DP_CONTAINER_SWAP, `--cgroup-parent dp.slice` and
+# `--oom-score-adj 1000`, so that the kernel kills the session before a job at
+# the slice's bound (docs/5.3.4 *What is given up first*), `--pids-limit`,
+# `--cpus` from
 # DP_ADHOC_THREADS, a low CPU weight so the jobs win, no network and no
 # capabilities. Inside, DuckDB's `memory_limit` and `threads` come from
-# DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS, so it spills before the hard cap.
+# DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS, so a query it can spill spills
+# before the hard cap; a large table built by one statement grows past
+# memory_limit, so only the cap bounds it (docs/5.2.7 *Ad hoc session bounds*).
 # `SET` cannot change them (`lock_configuration`). Once the lake is attached,
 # DuckDB's external access is turned off, so a query reads only the lake's data,
 # bronze and the spill folder (which holds the session's copy of the catalog),
@@ -37,13 +41,17 @@
 # 2026-12-10). `-safe` would refuse the extensions the lake needs.
 #
 # The one thing the session writes is its spill folder, `adhoc-XXXXXX` under
-# the data folder's `state/duckdb-tmp/` (where the jobs' spill folders are),
-# mounted read-write and set as DuckDB's `temp_directory`; it holds the
-# session's copy of the catalog and its lock file too. It is made here and
-# removed on exit, the copy with it; one a kill leaves is swept by `dp daily` as
-# any spill folder is, and a running session's is spared by its lock.
-# The folder and the copy are made over to DP_RUN_USER (`chown`), so the
-# launcher may run as root or as that user.
+# `DP_ADHOC_SPILL_DIR/<env>/`, on the ad hoc spill filesystem, which the
+# host's install mounts at DP_ADHOC_SPILL_DIR and which holds nothing the jobs
+# write (docs/5.3.4 *Large tables*). The folder is mounted read-write and set
+# as DuckDB's `temp_directory`; it holds the session's copy of the catalog and
+# its lock file too. It is made here and removed on exit, the copy with it; one
+# a kill leaves is swept by `dp daily` (which `dp-run` gives the environment's
+# folder) as any spill folder is, and a running session's is spared by its lock.
+# The environment's folder, where it is missing, the session's folder and the
+# copy are made over to DP_RUN_USER (`chown`), so the launcher may run as root
+# or as that user. DuckDB's `max_temp_directory_size` is set to the filesystem's
+# size less the room kept, read with `df`, and locked with the other settings.
 #
 # The path of the copy repeats `src/adhoc.rs`'s `copy_path` and `lake/mod.rs`'s
 # `catalog_file`, and the lock file's name its `SESSION_LOCK`, which a shell
@@ -56,7 +64,8 @@
 # `DP_IMAGE` is ignored, with a warning.
 #
 # It reads DP_ENV_FILE (for the environment's name), DP_RUN_USER,
-# DP_ADHOC_CONTAINER_MEMORY, DP_DATA_DIR, DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS
+# DP_ADHOC_CONTAINER_MEMORY, DP_CONTAINER_SWAP, DP_ADHOC_SPILL_DIR, DP_DATA_DIR,
+# DP_ADHOC_MEMORY_LIMIT and DP_ADHOC_THREADS
 # (docs/5.4.1), and TURPIN_RUN_DIR, Turpin's own, which moves the folder of run
 # folders, for tests. It needs `docker`.
 #
@@ -65,8 +74,9 @@
 #   0   the session ended
 #   2   stopped on a fundamental error: a setting needed is missing, no image
 #       yet (no deploy has written `current.env`), there is no copy of the
-#       catalog yet, the spill root `state/duckdb-tmp` is
-#       missing, the spill folder cannot be made over to DP_RUN_USER (a failed
+#       catalog yet, DP_ADHOC_SPILL_DIR is not a mount point (the spill
+#       filesystem is not mounted), the environment's folder on it cannot be
+#       made, the spill folder cannot be made over to DP_RUN_USER (a failed
 #       chown), its lock cannot be made over or taken, the catalog cannot be
 #       copied into it (a failed cp, such as a full disk) or made over, docker
 #       unable to run the container (its 125 to 127)
@@ -111,7 +121,8 @@ need() {
     fi
 }
 for variable in DP_ENV_FILE DP_RUN_USER DP_ADHOC_CONTAINER_MEMORY \
-    DP_DATA_DIR DP_ADHOC_MEMORY_LIMIT DP_ADHOC_THREADS; do
+    DP_CONTAINER_SWAP DP_ADHOC_SPILL_DIR DP_DATA_DIR DP_ADHOC_MEMORY_LIMIT \
+    DP_ADHOC_THREADS; do
     need "$variable"
 done
 if [[ ! "$DP_ADHOC_THREADS" =~ ^[1-9][0-9]*$ ]]; then
@@ -121,6 +132,25 @@ fi
 if [[ ! "$DP_ADHOC_MEMORY_LIMIT" =~ ^[0-9]+(\.[0-9]+)?[A-Za-z]*$ ]]; then
     die 2 "DP_ADHOC_MEMORY_LIMIT is not a size such as 4GB: $DP_ADHOC_MEMORY_LIMIT"
 fi
+
+# size_bytes SIZE: SIZE, a number with an optional unit as docker takes it (k, m,
+# g, t, with an optional i and b), in bytes. `dp-run` repeats this function, as
+# a script on the host cannot share one.
+size_bytes() {
+    awk -v size="$1" 'BEGIN {
+        unit = tolower(size); sub(/^[0-9.]+/, "", unit); sub(/ib?$|b$/, "", unit)
+        n = size + 0
+        m = (unit == "k") ? 1024 : (unit == "m") ? 1024 ^ 2 : (unit == "g") ? 1024 ^ 3 : (unit == "t") ? 1024 ^ 4 : 1
+        printf "%.0f", n * m
+    }'
+}
+size_pattern='^[0-9]+(\.[0-9]+)?([kKmMgGtT][iI]?)?[bB]?$'
+for variable in DP_ADHOC_CONTAINER_MEMORY DP_CONTAINER_SWAP; do
+    if [[ ! "${!variable}" =~ $size_pattern ]]; then
+        die 2 "$variable is not a size: ${!variable}"
+    fi
+done
+memory_swap=$(( $(size_bytes "$DP_ADHOC_CONTAINER_MEMORY") + $(size_bytes "$DP_CONTAINER_SWAP") ))
 
 env_name=$(basename "$DP_ENV_FILE" .env)
 if [[ ! "$env_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
@@ -156,11 +186,30 @@ if ! docker info > /dev/null 2>&1; then
 fi
 
 # The session's own spill folder: 0700, and made over to the container's user,
-# since this is often run as root and the folder would be root's. The parent is
-# the jobs' spill root; it is not made here, as root would own it.
-spill_root="$DP_DATA_DIR/state/duckdb-tmp"
+# since this is often run as root and the folder would be root's. It is on the
+# ad hoc spill filesystem, in the environment's folder of it, which is made here
+# where it is missing, and not on the disk the jobs write to. A host where the
+# filesystem failed to mount (`nofail`) has a plain folder at the path, which
+# would put the session's spill on the root disk: refused.
+if ! mountpoint -q "$DP_ADHOC_SPILL_DIR"; then
+    die 2 "DP_ADHOC_SPILL_DIR is not a mount point: the ad hoc spill filesystem is not mounted"
+fi
+spill_root="$DP_ADHOC_SPILL_DIR/$env_name"
 if [[ ! -d "$spill_root" ]]; then
-    die 2 "the spill folder's parent $spill_root does not exist; a job makes it, so no job has run here yet"
+    mkdir -m 0700 "$spill_root" || die 2 "cannot make the environment's spill folder $spill_root"
+    chown "$DP_RUN_USER" "$spill_root" || die 2 "cannot make the environment's spill folder $spill_root over to $DP_RUN_USER"
+fi
+# `max_temp_directory_size`: the filesystem's size less the room kept for the
+# session's copy of the catalog and the files it writes (docs/5.4.1 *ad hoc
+# `max_temp_directory_size`*).
+room_bytes=1000000000
+filesystem_bytes=$(df -B1 --output=size "$DP_ADHOC_SPILL_DIR" 2> /dev/null | tail -n 1 | tr -d ' ' || true)
+if [[ ! "$filesystem_bytes" =~ ^[0-9]+$ ]]; then
+    die 2 "cannot read the size of the ad hoc spill filesystem"
+fi
+max_temp_mb=$(( (filesystem_bytes - room_bytes) / 1000000 ))
+if [[ "$max_temp_mb" -lt 1 ]]; then
+    die 2 "the ad hoc spill filesystem is no bigger than the $((room_bytes / 1000000000)) GB kept for the session's files"
 fi
 spill=$(mktemp -d "$spill_root/adhoc-XXXXXX") || die 2 "cannot make a spill folder in $spill_root"
 trap 'rm -rf "$spill"' EXIT
@@ -183,7 +232,8 @@ docker_args=(
     --rm --init
     --name "dp-adhoc-${env_name}-$$"
     --user "$DP_RUN_USER"
-    --memory "$DP_ADHOC_CONTAINER_MEMORY" --memory-swap "$DP_ADHOC_CONTAINER_MEMORY"
+    --cgroup-parent dp.slice
+    --memory "$DP_ADHOC_CONTAINER_MEMORY" --memory-swap "$memory_swap"
     --oom-score-adj 1000 --pids-limit 256
     --cpus "$DP_ADHOC_THREADS" --cpu-shares 64
     --read-only --tmpfs /tmp --cap-drop ALL
@@ -203,7 +253,7 @@ fi
 
 # The session's start-up, run before it reads anything. External access is
 # turned off after the attach, and the configuration locked last, so the
-# limits stay.
+# limits stay, `max_temp_directory_size` included.
 duckdb_args=(
     -cmd "SET autoinstall_known_extensions = false"
     -cmd "SET autoload_known_extensions = false"
@@ -212,6 +262,7 @@ duckdb_args=(
     -cmd "SET memory_limit = '$DP_ADHOC_MEMORY_LIMIT'"
     -cmd "SET threads = $DP_ADHOC_THREADS"
     -cmd "SET temp_directory = '$spill'"
+    -cmd "SET max_temp_directory_size = '${max_temp_mb}MB'"
     -cmd "ATTACH 'ducklake:sqlite:$session_copy' AS lake (DATA_PATH '$lake_data/', READ_ONLY)"
     -cmd "USE lake"
     -cmd "SET allowed_directories = ['$lake_data/', '$bronze/', '$spill/']"

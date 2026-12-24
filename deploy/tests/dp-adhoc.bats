@@ -11,7 +11,7 @@ bats_require_minimum_version 1.5.0
 
 setup() {
     dir=$BATS_TEST_TMPDIR
-    mkdir -p "$dir/bin" "$dir/data/lake/data" "$dir/data/lake/adhoc" "$dir/data/bronze" "$dir/data/state/duckdb-tmp"
+    mkdir -p "$dir/bin" "$dir/data/lake/data" "$dir/data/lake/adhoc" "$dir/data/bronze" "$dir/data/state/duckdb-tmp" "$dir/spill-fs/test"
     echo "the single copy" > "$dir/data/lake/adhoc/catalog.sqlite"
     cat > "$dir/bin/docker" <<'DOCKER'
 #!/usr/bin/env bash
@@ -28,7 +28,7 @@ case "$1" in
         # The spill folder is there while the session runs: the one read-write mount.
         for argument in "$@"; do
             case "$argument" in
-                */duckdb-tmp/adhoc-*:*)
+                */spill-fs/test/adhoc-*:*)
                     [ -d "${argument%%:*}" ] && echo "${argument%%:*}" > "$FAKE_SPILL"
                     [ -f "${argument%%:*}/catalog.sqlite" ] && cat "${argument%%:*}/catalog.sqlite" > "$FAKE_SESSION_COPY"
                     # Whether the session's lock can be taken from outside: not,
@@ -62,6 +62,18 @@ CHOWN
 exec /bin/cp "$@"
 CP
     chmod +x "$dir/bin/cp"
+    # The spill filesystem is a mount point and has a size, unless a test says not.
+    cat > "$dir/bin/mountpoint" <<'MOUNTPOINT'
+#!/usr/bin/env bash
+[ -z "${FAKE_NOT_MOUNTED:-}" ]
+MOUNTPOINT
+    cat > "$dir/bin/df" <<'DF'
+#!/usr/bin/env bash
+echo "$@" >> "$FAKE_DF"
+printf '%s\n' '1B-blocks' "${FAKE_FS_BYTES-3000000000}"
+DF
+    chmod +x "$dir/bin/mountpoint" "$dir/bin/df"
+    export FAKE_DF="$dir/df"
     export FAKE_CHOWN="$dir/chown" FAKE_LOG="$dir/log" FAKE_SPILL="$dir/spill"
     export FAKE_LOCK="$dir/lock" FAKE_SESSION_COPY="$dir/session-copy" FAKE_SHARED="$dir/data/lake/adhoc/catalog.sqlite"
     export PATH="$dir/bin:$PATH"
@@ -72,6 +84,7 @@ CP
     echo "changing: deploy 7" > "$TURPIN_RUN_DIR/dark-portal/test/state"
     export DP_ENV_FILE="$dir/test.env" DP_RUN_USER=1000:1000
     export DP_ADHOC_CONTAINER_MEMORY=3g DP_CONTAINER_MEMORY=2g DP_DATA_DIR="$dir/data"
+    export DP_CONTAINER_SWAP=1g DP_ADHOC_SPILL_DIR="$dir/spill-fs"
     export DP_ADHOC_MEMORY_LIMIT=4GB DP_ADHOC_THREADS=2
 }
 
@@ -89,7 +102,8 @@ adhoc() {
     grep -qx -- '1000' "$FAKE_LOG"
     grep -qx -- '--pids-limit' "$FAKE_LOG"
     grep -qx -- '256' "$FAKE_LOG"
-    grep -qx -- '--memory-swap' "$FAKE_LOG"
+    grep -x -A1 -- '--memory-swap' "$FAKE_LOG" | grep -qx '4294967296'
+    grep -x -A1 -- '--cgroup-parent' "$FAKE_LOG" | grep -qx 'dp.slice'
     grep -qx -- '--cpus' "$FAKE_LOG"
     grep -qx -- '2' "$FAKE_LOG"
     grep -qx -- '--cpu-shares' "$FAKE_LOG"
@@ -103,7 +117,7 @@ adhoc() {
     adhoc
     [ "$status" -eq 0 ]
     run ! grep -qx -- '-safe' "$FAKE_LOG"
-    spill=$(grep -o "$DP_DATA_DIR/state/duckdb-tmp/adhoc-[A-Za-z0-9]*" "$FAKE_LOG" | head -n 1)
+    spill=$(grep -o "$DP_ADHOC_SPILL_DIR/test/adhoc-[A-Za-z0-9]*" "$FAKE_LOG" | head -n 1)
     grep -qxF "SET allowed_directories = ['$DP_DATA_DIR/lake/data/', '$DP_DATA_DIR/bronze/', '$spill/']" "$FAKE_LOG"
     [ "$(grep -n "^USE lake$" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "^SET allowed_directories" "$FAKE_LOG" | cut -d: -f1)" ]
     [ "$(grep -n "^SET allowed_directories" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "enable_external_access" "$FAKE_LOG" | cut -d: -f1)" ]
@@ -152,13 +166,13 @@ adhoc() {
     adhoc
     [ "$status" -eq 0 ]
     spill=$(cat "$FAKE_SPILL")
-    [[ "$spill" == "$DP_DATA_DIR/state/duckdb-tmp/adhoc-"* ]]
+    [[ "$spill" == "$DP_ADHOC_SPILL_DIR/test/adhoc-"* ]]
     grep -qx -- "$spill:$spill" "$FAKE_LOG"
     [ "$(grep -c -- '--volume' "$FAKE_LOG")" -eq 3 ]
     [ "$(grep -c ':ro$' "$FAKE_LOG")" -eq 2 ]
     grep -qx "SET temp_directory = '$spill'" "$FAKE_LOG"
     # Set before the configuration is locked.
-    [ "$(grep -n "temp_directory" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "lock_configuration" "$FAKE_LOG" | cut -d: -f1)" ]
+    [ "$(grep -n "^SET temp_directory" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "lock_configuration" "$FAKE_LOG" | cut -d: -f1)" ]
     [ ! -e "$spill" ]
 }
 
@@ -172,22 +186,74 @@ adhoc() {
     [ "$status" -eq 2 ]
     [[ "$output" == *"cannot make the spill folder"* ]]
     [ ! -f "$FAKE_LOG" ]
+    [ -z "$(ls "$DP_ADHOC_SPILL_DIR/test")" ]
+}
+
+@test "a spill folder that is not a mount point is refused with exit 2, and nothing is made" {
+    FAKE_NOT_MOUNTED=1 adhoc
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"DP_ADHOC_SPILL_DIR is not a mount point"* ]]
+    [ ! -f "$FAKE_LOG" ]
+    [ -z "$(ls "$DP_ADHOC_SPILL_DIR/test")" ]
     [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
 }
 
-@test "a missing spill root is refused with exit 2 and not made" {
-    rmdir "$DP_DATA_DIR/state/duckdb-tmp"
+@test "the environment's folder on the spill filesystem is made, owned by the run user, where it is missing" {
+    rmdir "$DP_ADHOC_SPILL_DIR/test"
     adhoc
+    [ "$status" -eq 0 ]
+    [ "$(head -n 1 "$FAKE_CHOWN")" = "1000:1000 $DP_ADHOC_SPILL_DIR/test" ]
+    [ -d "$DP_ADHOC_SPILL_DIR/test" ]
+    [ "$(stat -c %a "$DP_ADHOC_SPILL_DIR/test")" = 700 ]
+}
+
+@test "nothing is written to the data folder's spill root" {
+    adhoc
+    [ "$status" -eq 0 ]
+    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
+    run ! grep -qF "$DP_DATA_DIR/state/duckdb-tmp" "$FAKE_LOG"
+}
+
+@test "max_temp_directory_size is the filesystem's size less 1 GB, set before the configuration is locked" {
+    FAKE_FS_BYTES=2876960768 adhoc
+    [ "$status" -eq 0 ]
+    grep -qx "SET max_temp_directory_size = '1876MB'" "$FAKE_LOG"
+    grep -q -- "--output=size.*$DP_ADHOC_SPILL_DIR" "$FAKE_DF"
+    [ "$(grep -n "max_temp_directory_size" "$FAKE_LOG" | cut -d: -f1)" -lt "$(grep -n "lock_configuration" "$FAKE_LOG" | cut -d: -f1)" ]
+}
+
+@test "a filesystem that cannot be sized, or is no bigger than the 1 GB kept, is refused with exit 2" {
+    FAKE_FS_BYTES= adhoc
     [ "$status" -eq 2 ]
-    [[ "$output" == *"does not exist"* ]]
-    [ ! -e "$DP_DATA_DIR/state/duckdb-tmp" ]
+    [[ "$output" == *"cannot read the size"* ]]
+    FAKE_FS_BYTES=1000000000 adhoc
+    [ "$status" -eq 2 ]
+    [ ! -f "$FAKE_LOG" ]
+}
+
+@test "--memory-swap is the cap plus DP_CONTAINER_SWAP, in bytes" {
+    DP_ADHOC_CONTAINER_MEMORY=1.5G DP_CONTAINER_SWAP=512m adhoc
+    [ "$status" -eq 0 ]
+    grep -x -A1 -- '--memory-swap' "$FAKE_LOG" | grep -qx "$((1610612736 + 536870912))"
+    grep -x -A1 -- '--memory' "$FAKE_LOG" | grep -qx '1.5G'
+}
+
+@test "a missing DP_CONTAINER_SWAP, or one that is not a size, exits 2 with no container run" {
+    run env -u DP_CONTAINER_SWAP "$BATS_TEST_DIRNAME/../dp-adhoc" < /dev/null
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"DP_CONTAINER_SWAP is not set"* ]]
+    DP_CONTAINER_SWAP="1g; rm" adhoc
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"DP_CONTAINER_SWAP is not a size"* ]]
+    DP_ADHOC_CONTAINER_MEMORY=lots adhoc
+    [ "$status" -eq 2 ]
     [ ! -f "$FAKE_LOG" ]
 }
 
 @test "the spill folder is removed when the session fails too" {
     FAKE_RUN_STATUS=137 adhoc
     [ "$status" -eq 70 ]
-    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
+    [ -z "$(ls "$DP_ADHOC_SPILL_DIR/test")" ]
 }
 
 @test "the session attaches a copy in its own spill folder, the shared copy untouched, and the copy is gone after exit" {
@@ -214,7 +280,7 @@ adhoc() {
     [ "$status" -eq 2 ]
     [[ "$output" == *"cannot make the session lock"* ]]
     [ ! -f "$FAKE_LOG" ]
-    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
+    [ -z "$(ls "$DP_ADHOC_SPILL_DIR/test")" ]
 }
 
 @test "a failed chown of the catalog copy exits 2 with no container run and nothing left" {
@@ -222,7 +288,7 @@ adhoc() {
     [ "$status" -eq 2 ]
     [[ "$output" == *"cannot make the catalog copy"* ]]
     [ ! -f "$FAKE_LOG" ]
-    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
+    [ -z "$(ls "$DP_ADHOC_SPILL_DIR/test")" ]
 }
 
 @test "the session's lock is held while the container runs and gone with the folder after" {
@@ -237,7 +303,7 @@ adhoc() {
     [ "$status" -eq 2 ]
     [[ "$output" == *"cannot copy the lake's catalog $DP_DATA_DIR/lake/adhoc/catalog.sqlite"* ]]
     [ ! -f "$FAKE_LOG" ]
-    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
+    [ -z "$(ls "$DP_ADHOC_SPILL_DIR/test")" ]
 }
 
 @test "the session's copy holds the shared copy as it was at start, though a new one is renamed over it after" {
@@ -269,7 +335,7 @@ adhoc() {
 
 @test "a setting missing or malformed exits 2" {
     for variable in DP_ENV_FILE DP_RUN_USER DP_ADHOC_CONTAINER_MEMORY DP_DATA_DIR \
-        DP_ADHOC_MEMORY_LIMIT DP_ADHOC_THREADS; do
+        DP_CONTAINER_SWAP DP_ADHOC_SPILL_DIR DP_ADHOC_MEMORY_LIMIT DP_ADHOC_THREADS; do
         run env -u "$variable" "$BATS_TEST_DIRNAME/../dp-adhoc" < /dev/null
         [ "$status" -eq 2 ]
         [[ "$output" == *"$variable is not set"* ]]
@@ -350,5 +416,5 @@ adhoc() {
     adhoc
     [ "$status" -eq 2 ]
     [ ! -f "$FAKE_LOG" ]
-    [ -z "$(ls "$DP_DATA_DIR/state/duckdb-tmp")" ]
+    [ -z "$(ls "$DP_ADHOC_SPILL_DIR/test")" ]
 }
