@@ -97,7 +97,7 @@ non_shipping = [
 
 [scripts]
 # The application's own scripts: a commit to `main` touching one is warned about.
-groups = ["deploy/", "turpin/hooks/", "sizing/"]
+groups = ["deploy/", "turpin/hooks/", "sizing/", "notebook/"]
 
 [versions]
 # The subject of every commit starts with this stamp (CLAUDE.md); group 1 is the

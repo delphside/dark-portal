@@ -2,15 +2,16 @@
 
 Reads a copy of an environment's export on your own computer. It shows one
 item's profile and, across all items, the opportunities and the listings below
-the vendor price. The export is in
-[5.4.2](../docs/5.4.2-storage-schema.md#the-export), and the measures are in
-[5.2.3](../docs/5.2.3-consumable-profiles.md) and
-[5.2.4](../docs/5.2.4-opportunity-screen.md).
+the vendor price. The folder holds these files:
 
 | File | What it holds |
 | --- | --- |
 | [`dark-portal.ipynb`](dark-portal.ipynb) | the notebook |
 | [`requirements.txt`](requirements.txt) | the Python packages it needs |
+
+The export is in [5.4.2](../docs/5.4.2-storage-schema.md#the-export), and the
+measures are in [5.2.3](../docs/5.2.3-consumable-profiles.md) and
+[5.2.4](../docs/5.2.4-opportunity-screen.md).
 
 ## Set it up
 
