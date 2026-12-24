@@ -25,8 +25,7 @@ python3 -m venv .venv
 
 1. Copy the export, with the host's SSH name for `HOST` and the environment's
    [`DP_ENV`](../docs/5.4.1-configuration.md#deployment-settings), such as `e4`,
-   for `ENV`. To bring a copy up to date, run these again; the old copy goes
-   only once the new one has arrived:
+   for `ENV`. To bring a copy up to date, run the same commands again:
 
    ```sh
    rm -rf ~/dark-portal-export.new
