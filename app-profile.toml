@@ -59,6 +59,18 @@ required_checks = ["ubuntu-24.04-arm"]
 required_hooks = ["pre-deploy", "save-state", "migrate", "smoke", "restore-state"]
 # The milestone is the one gate the owner may set aside, with a reason.
 overridable = ["milestone"]
+# How a comment that `turpin settle` writes on a delivered issue starts, before
+# the version; the board reads a comment starting so as a deploy's.
+announcement = "Released in v"
+# What the board's inbox shows in front of such a comment.
+deploy_marker = "[turpin]"
+
+[release.verdict]
+# Whose result judges a commit for the release gate: the `Rust` workflow's run
+# of a push to `main`, which tests that commit and no merge.
+source = "actions"
+event = "push"
+branches = ["main"]
 
 [ships]
 # The image carries Turpin's payload (the hooks, the host files' sources and the
