@@ -1,4 +1,4 @@
-//! `dp export`: the export a client reads with only DuckDB and rsync, as
+//! `dp export`: the export a client copies and reads with only DuckDB, as
 //! 5.4.2 *The export* (`docs/5.4.2-storage-schema.md`) sets it out: which files,
 //! when each is written, and that each is written whole. The exit is 5.2.1
 //! *When it fails* (`docs/5.2.1-collection.md`).
