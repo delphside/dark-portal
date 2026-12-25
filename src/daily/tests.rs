@@ -1764,6 +1764,124 @@ fn daily_deletes_hourly_gold_older_than_4_weeks() {
     assert_eq!(report.metadata["rows_deleted"], "4");
 }
 
+// ------------------------------------------------------ the snapshot expiry
+
+/// Runs the deletions at `NOW` as under DuckLake, on a plain lake where table
+/// macros stand in for DuckLake's three functions: `ducklake_snapshots` lists
+/// `snapshots`, and the expiry and the clean-up select `expire` and `cleanup`.
+fn expiry_over_stand_ins(
+    name: &str,
+    snapshots: &str,
+    expire: &str,
+    cleanup: &str,
+) -> (Report, Vec<Report>) {
+    let w = World::new(name);
+    let lake = w.open();
+    lake.execute(
+        &format!(
+            "CREATE MACRO ducklake_snapshots(c) AS TABLE \
+             SELECT * FROM (VALUES {snapshots}) AS v(snapshot_id, snapshot_time); \
+             CREATE MACRO ducklake_expire_snapshots(c, versions := NULL) AS TABLE \
+             SELECT {expire}; \
+             CREATE MACRO ducklake_cleanup_old_files(c, cleanup_all := false) AS TABLE \
+             SELECT {cleanup};"
+        ),
+        "standing in for DuckLake",
+    )
+    .unwrap();
+    let clock = FakeClock::at(NOW);
+    let held = crate::guard::take(&w.config, &clock).unwrap();
+    let backend = Backend::DuckLake {
+        data_dir: w.config.data_dir.clone(),
+    };
+    let steps = Steps {
+        config: &w.config,
+        clock: &clock,
+        endpoints: nowhere(),
+        backend: &backend,
+        transport: None,
+        before_commit: &|| Ok(()),
+        write: &export::publish,
+        held: &held,
+    };
+    let (mut report, mut errors) = (Report::ok(), Vec::new());
+    let now = clock.now();
+    steps.expire(&lake, now, deadline(now), &mut errors, &mut report);
+    (report, errors)
+}
+
+/// Two snapshots older than the keep at `NOW`, and the latest.
+const OLD_SNAPSHOTS: &str = "(1, CAST('2026-11-13 00:00:00+00' AS TIMESTAMPTZ)), \
+     (2, CAST('2026-11-14 00:35:00+00' AS TIMESTAMPTZ)), \
+     (3, CAST('2026-11-14 00:50:00+00' AS TIMESTAMPTZ))";
+
+fn assert_carried(errors: &[Report], detail: &str) {
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].outcome, Severity::Error);
+    assert_eq!(errors[0].reason, "LAKE_FAILED");
+    assert_eq!(errors[0].metadata["doing"], "cleaning up the lake's files");
+    assert!(errors[0].metadata["detail"].contains(detail), "{errors:?}");
+}
+
+#[test]
+fn the_report_names_the_expiry_bound_and_the_snapshots_expired() {
+    let (report, errors) = expiry_over_stand_ins(
+        "daily-expiry-report",
+        OLD_SNAPSHOTS,
+        "CASE WHEN versions = [1, 2] THEN 0 ELSE error('other versions') END",
+        "0",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        report.metadata["snapshot_expiry_bound"],
+        "2026-11-14T00:50:00.000000Z"
+    );
+    assert_eq!(report.metadata["snapshots_expired"], "1,2");
+}
+
+#[test]
+fn the_clean_up_runs_on_a_night_with_nothing_to_expire() {
+    let (report, errors) = expiry_over_stand_ins(
+        "daily-expiry-nothing",
+        "(1, CAST('2026-11-20 00:00:00+00' AS TIMESTAMPTZ))",
+        "error('the expiry ran')",
+        "error('the clean-up ran')",
+    );
+    assert_carried(&errors, "the clean-up ran");
+    assert_eq!(
+        report.metadata["snapshot_expiry_bound"],
+        "2026-11-14T00:50:00.000000Z"
+    );
+    assert_eq!(report.metadata["snapshots_expired"], "");
+}
+
+#[test]
+fn the_report_carries_a_failed_snapshot_expiry() {
+    let (report, errors) = expiry_over_stand_ins(
+        "daily-expiry-fails",
+        OLD_SNAPSHOTS,
+        "error('no expiry')",
+        "0",
+    );
+    assert_carried(&errors, "no expiry");
+    assert!(report.metadata.contains_key("snapshot_expiry_bound"));
+    assert!(!report.metadata.contains_key("snapshots_expired"));
+    // The deletions after it are still made.
+    assert!(report.metadata.contains_key("files_deleted"));
+}
+
+#[test]
+fn the_report_carries_a_failed_clean_up_and_still_names_what_expired() {
+    let (report, errors) = expiry_over_stand_ins(
+        "daily-expiry-clean-up-fails",
+        OLD_SNAPSHOTS,
+        "0",
+        "error('no clean-up')",
+    );
+    assert_carried(&errors, "no clean-up");
+    assert_eq!(report.metadata["snapshots_expired"], "1,2");
+}
+
 #[test]
 fn keep_deletes_only_what_is_older_than_it() {
     // D24.2: at exactly 01:00 the hour 4 weeks before it starts exactly the keep
