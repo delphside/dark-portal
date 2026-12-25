@@ -170,7 +170,7 @@ pub(crate) fn clean_up_files(
         now - ChronoDuration::from_std(LAKE_SNAPSHOT_KEEP).unwrap_or(ChronoDuration::MAX);
     metadata.insert(
         "snapshot_expiry_bound".to_owned(),
-        oldest_kept.to_rfc3339_opts(SecondsFormat::Micros, true),
+        oldest_kept.to_rfc3339_opts(SecondsFormat::Micros, false),
     );
     let catalog = crate::lake::CATALOG;
     let ids = expired_snapshots(
@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(metadata["snapshots_expired"], "0,1,2,3");
         assert_eq!(
             metadata["snapshot_expiry_bound"],
-            "2026-12-19T12:00:00.000000Z"
+            "2026-12-19T12:00:00.000000+00:00"
         );
         // Only the file the expired snapshots alone held is gone: the one a
         // kept snapshot holds stays, and is still read.

@@ -1834,7 +1834,7 @@ fn the_report_names_the_expiry_bound_and_the_snapshots_expired() {
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(
         report.metadata["snapshot_expiry_bound"],
-        "2026-11-14T00:50:00.000000Z"
+        "2026-11-14T00:50:00.000000+00:00"
     );
     assert_eq!(report.metadata["snapshots_expired"], "1,2");
 }
@@ -1850,7 +1850,7 @@ fn the_clean_up_runs_on_a_night_with_nothing_to_expire() {
     assert_carried(&errors, "the clean-up ran");
     assert_eq!(
         report.metadata["snapshot_expiry_bound"],
-        "2026-11-14T00:50:00.000000Z"
+        "2026-11-14T00:50:00.000000+00:00"
     );
     assert_eq!(report.metadata["snapshots_expired"], "");
 }
