@@ -116,8 +116,8 @@ pub struct Record {
     pub before: String,
     /// What was applied: the migration versions (numbers), empty for none, and
     /// the string `catalog-format` where the catalog changed with no migration
-    /// applied (the DuckLake extension upgraded it on attach), so that `[]` always
-    /// means a catalog unchanged. Set once migrated.
+    /// applied (the DuckLake extension converted it on attach, as `dp migrate`
+    /// asks it to), so that `[]` always means a catalog unchanged. Set once migrated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applied: Option<Vec<serde_json::Value>>,
     /// The catalog's checksum after the migrations. Set once migrated.
@@ -216,8 +216,8 @@ fn migrate(
     write_record(record, &state).map_err(stop)?;
 
     let applied = {
-        let lake =
-            crate::lake::Lake::open(backend, &crate::lake::scratch_dir(data_dir)).map_err(stop)?;
+        let lake = crate::lake::Lake::open_converting(backend, &crate::lake::scratch_dir(data_dir))
+            .map_err(stop)?;
         lake.migrate(clock.now()).map_err(stop)?
         // The lake is closed here, before the catalog is hashed and copied.
     };

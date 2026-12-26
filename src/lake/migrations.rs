@@ -10,7 +10,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 
-use super::{Backend, CATALOG, Lake, lake_failure};
+use super::{Backend, CATALOG, Lake, NotOpened, lake_failure};
 use crate::collect::failure::Failure;
 use crate::collect::snapshot::{quoted, timestamp};
 use crate::error::{ErrorType, Report};
@@ -72,7 +72,8 @@ pub const MIGRATIONS: &[Migration] = &[
 pub enum Level {
     /// The lake has applied exactly the image's migrations.
     Current,
-    /// The lake lacks one of them: a deploy's `migrate` has not run.
+    /// The lake lacks one of them, or an older DuckLake wrote its catalog: a
+    /// deploy's `migrate` has not run.
     Behind,
     /// The lake holds a migration the image does not know: a newer image
     /// migrated it.
@@ -234,21 +235,23 @@ impl Lake {
     }
 
     /// The lake's level, opened read-only and writing nothing: `dp migrate
-    /// --check`. A lake with no catalog is behind.
+    /// --check`. A lake with no catalog, or with one an older DuckLake wrote, is
+    /// behind.
     ///
     /// # Errors
     ///
     /// As [`open`](Lake::open).
     pub fn level_of(backend: &Backend) -> Result<Level, Failure> {
-        match Lake::open_for_check(backend)? {
-            None => Ok(Level::Behind),
-            Some(lake) => lake.level(),
+        match Lake::open_for_check(backend) {
+            Ok(None) | Err(NotOpened::OlderCatalog) => Ok(Level::Behind),
+            Ok(Some(lake)) => lake.level(),
+            Err(NotOpened::Failed(failure)) => Err(failure),
         }
     }
 
     /// The lake `--check` reads: attached read-only, so that it can write
     /// nothing; `None` where there is no catalog to read.
-    pub(crate) fn open_for_check(backend: &Backend) -> Result<Option<Lake>, Failure> {
+    pub(crate) fn open_for_check(backend: &Backend) -> Result<Option<Lake>, NotOpened> {
         if Level::no_catalog(backend) {
             return Ok(None);
         }
