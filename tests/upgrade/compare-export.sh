@@ -6,8 +6,9 @@
 # The go or no-go check of a DuckDB upgrade: straight after the deploy, before
 # the next hourly run, the export files are the old engine's, and the new
 # engine's reading of `gold.item_hour` and `gold.price_level_hour` must give the
-# same rows. It compares the newest HOURS hours the lake or the files hold (24 unless
-# given), so an hour missing from either is a difference, and only reads. The shell needs the extensions `ducklake` and `sqlite`.
+# same rows. It compares the newest HOURS hours the lake or the files hold (24
+# unless given), so an hour missing from either is a difference, and only reads.
+# The shell needs the extensions `ducklake` and `sqlite`.
 #
 # Exits 0 where every hour is the same, 1 where a table differs, naming it, 64
 # on a usage error and 2 where the lake or a file could not be read.

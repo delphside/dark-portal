@@ -49,7 +49,8 @@ jobs:
       - name: Test the catalog's conversion
         run: |
           cargo run --locked --example install_extensions
-          cargo test --locked --lib older_ducklake -- --ignored
+          cargo test --locked --lib older_ducklake -- --ignored | tee conversion.txt
+          grep -q '1 passed' conversion.txt # a renamed test would match none
 
       - name: Install bats, jq and shellcheck
         run: sudo apt-get update && sudo apt-get install --yes bats jq shellcheck
