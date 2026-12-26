@@ -265,10 +265,10 @@ pub(crate) fn attach_statement(backend: &Backend) -> String {
 enum Access {
     /// Reads only: `dp migrate --check`, so that it writes nothing.
     Read,
-    /// Reads and writes a catalog already in the extension's format: every job.
+    /// Reads and writes a catalog DuckLake opens as it is: every job.
     Write,
-    /// As `Write`, and first converts a catalog an older DuckLake wrote to the
-    /// extension's format, which cannot be undone: `dp migrate` alone.
+    /// As `Write`, and first converts a catalog DuckLake will not open without
+    /// converting, which cannot be undone: `dp migrate` alone.
     Convert,
 }
 
@@ -301,8 +301,9 @@ fn attach_with(backend: &Backend, access: Access) -> String {
     }
 }
 
-/// Whether DuckLake refused the attach because an older DuckLake wrote the
-/// catalog. DuckLake 1.1 writes `DuckLake catalog version mismatch: catalog
+/// Whether DuckLake refused the attach because the catalog's format is one it
+/// opens only by converting it: older than 1.0, for DuckLake 1.1, which opens a
+/// 1.0 catalog as it is. It writes `DuckLake catalog version mismatch: catalog
 /// version is 0.3, but the extension requires version 1.1`; a catalog newer than
 /// it knows is refused in other words.
 fn says_older_catalog(message: &str) -> bool {
@@ -312,8 +313,8 @@ fn says_older_catalog(message: &str) -> bool {
 /// Why the lake did not open.
 #[derive(Debug)]
 pub(crate) enum NotOpened {
-    /// Its catalog is in an older DuckLake's format, which only `dp migrate`
-    /// converts: the lake is behind the image.
+    /// Its catalog is in a format DuckLake opens only by converting it, which
+    /// `dp migrate` alone does: the lake is behind the image.
     OlderCatalog,
     /// Anything else.
     Failed(Failure),
@@ -343,15 +344,15 @@ impl Lake {
     ///
     /// *Technical, fundamental* where the extensions are not installed (the
     /// image installs them at build; autoinstall stays off), the folder cannot
-    /// be used, or an older DuckLake wrote the catalog
+    /// be used, or DuckLake opens the catalog only by converting it
     /// (`LAKE_NOT_AT_IMAGE_LEVEL`).
     pub fn open(backend: &Backend, scratch: &Path) -> Result<Lake, Failure> {
         Ok(Lake::open_with(backend, scratch, Access::Write)?)
     }
 
-    /// As [`open`](Lake::open), first converting a catalog an older DuckLake
-    /// wrote. Only `dp migrate` calls it, once the deploy has copied the catalog:
-    /// the conversion cannot be undone.
+    /// As [`open`](Lake::open), first converting a catalog DuckLake opens
+    /// only that way. Only `dp migrate` calls it, once the deploy has copied the
+    /// catalog: the conversion cannot be undone.
     pub(crate) fn open_converting(backend: &Backend, scratch: &Path) -> Result<Lake, Failure> {
         Ok(Lake::open_with(backend, scratch, Access::Convert)?)
     }

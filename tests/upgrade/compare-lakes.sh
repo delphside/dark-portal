@@ -18,7 +18,12 @@ if (($# != 5)); then
     sed -n '2,/^set /p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//' >&2
     exit 64
 fi
-old_shell=$1 old=$2 new_shell=$3 new=$4 work=$5
+old_shell=$1 new_shell=$3 work=$5
+
+# An absolute path, because the attach names the data folder itself: a copied or
+# moved lake's catalog still holds the folder it was made in.
+old=$(realpath -e "$2") || exit 2
+new=$(realpath -e "$4") || exit 2
 mkdir "$work" || exit 2
 
 # A 2.0 shell that finds a coding agent running it writes for the agent.
@@ -31,7 +36,8 @@ in_lake() {
     local shell=$1 data=$2
     shift 2
     "$shell" -batch -init /dev/null -csv -noheader \
-        -c "LOAD ducklake; LOAD sqlite; ATTACH 'ducklake:sqlite:$data/lake/catalog.sqlite' AS lake (READ_ONLY); USE lake;" \
+        -c "LOAD ducklake; LOAD sqlite; ATTACH 'ducklake:sqlite:$data/lake/catalog.sqlite' AS lake
+            (READ_ONLY, DATA_PATH '$data/lake/data/', OVERRIDE_DATA_PATH true); USE lake;" \
         "$@"
 }
 tables() {

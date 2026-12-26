@@ -455,7 +455,7 @@ fn copy_folder(from: &Path, to: &Path) {
 }
 
 // DuckLake itself: only a real catalog shows that nothing but `dp migrate`
-// converts it (5.4.2 *The catalog's format*). By hand, once
+// converts it (5.4.2 *The catalog's format*). CI runs it on its own, once
 // `cargo run --example install_extensions` has installed the extensions:
 // `cargo test --lib older_ducklake -- --ignored`.
 #[test]
