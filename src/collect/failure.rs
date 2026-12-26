@@ -76,9 +76,9 @@ pub fn client_secret_refused() -> Failure {
     )
 }
 
-/// Whether a message from DuckDB says the disk is full. DuckDB 1.4.5 writes
-/// `IO Error: Could not write file "<path>": No space left on device`
-/// (`LocalFileSystem::Write` appends `strerror(errno)`).
+/// Whether a message from DuckDB says the disk is full. DuckDB 2.0.1 writes
+/// `Could not write file "<path>": No space left on device`, within
+/// `Async write failed for range ...` where a Parquet file is written.
 pub fn says_disk_full(message: &str) -> bool {
     message.contains("No space left on device")
 }
