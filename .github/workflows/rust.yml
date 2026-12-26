@@ -48,6 +48,7 @@ jobs:
       # does.
       - name: Test the catalog's conversion
         run: |
+          set -o pipefail
           cargo run --locked --example install_extensions
           cargo test --locked --lib older_ducklake -- --ignored | tee conversion.txt
           grep -q '1 passed' conversion.txt # a renamed test would match none
