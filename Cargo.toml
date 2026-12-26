@@ -29,3 +29,10 @@ ureq = "3"
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }
 wiremock = "0.6"
+
+# DuckDB's C++ with debug information is a 3 GB library, which every test
+# binary links; without it, and lightly optimised, the build fits the CI runner
+# and the tests run faster.
+[profile.dev.package.libduckdb-sys]
+debug = false
+opt-level = 1

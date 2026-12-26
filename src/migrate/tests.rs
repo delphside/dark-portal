@@ -436,8 +436,23 @@ fn the_checksum_is_the_sha256_of_the_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The catalog `dp migrate` made with DuckDB 1.4.5, in DuckLake's format 0.3.
-const CATALOG_0_3: &[u8] = include_bytes!("../../tests/upgrade/catalog-0.3.sqlite");
+/// The lake `dp migrate` made with DuckDB 1.4.5, its catalog in DuckLake's
+/// format 0.3.
+const LAKE_0_3: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/upgrade/lake-0.3");
+
+/// Copies the files of a folder, and of the folders in it, to another.
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
 
 // DuckLake itself: only a real catalog shows that nothing but `dp migrate`
 // converts it (5.4.2 *The catalog's format*). By hand, once
@@ -450,7 +465,7 @@ fn a_catalog_an_older_ducklake_wrote_is_converted_by_migrate_and_by_nothing_else
     w.backend = Backend::DuckLake {
         data_dir: w.dir.clone(),
     };
-    std::fs::write(w.catalog(), CATALOG_0_3).unwrap();
+    copy_folder(Path::new(LAKE_0_3), w.catalog().parent().unwrap());
     // The catalog holds the data folder it was made with.
     duckdb::Connection::open_in_memory()
         .unwrap()

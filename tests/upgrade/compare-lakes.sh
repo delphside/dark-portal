@@ -21,6 +21,9 @@ fi
 old_shell=$1 old=$2 new_shell=$3 new=$4 work=$5
 mkdir "$work" || exit 2
 
+# A 2.0 shell that finds a coding agent running it writes for the agent.
+export DUCKDB_AGENT_MODE=0
+
 # Columns whose value is the run's own time.
 run_times="'applied_at', 'committed_at', 'found_at', 'closed_at', 'warned_at', 'recorded_at'"
 

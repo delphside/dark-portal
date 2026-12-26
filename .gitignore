@@ -13,6 +13,8 @@
 # local copy made by mistake.
 /data/
 *.parquet
+# A test's empty lake, which holds no collected data.
+!/tests/upgrade/lake-0.3/**
 *.duckdb
 *.duckdb.wal
 snapshots/

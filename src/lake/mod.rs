@@ -202,7 +202,7 @@ pub(crate) fn lake_failure(message: &str, doing: &str) -> Failure {
     ))
 }
 
-/// Whether a message from DuckDB says the job ran out of memory. DuckDB 1.4.5
+/// Whether a message from DuckDB says the job ran out of memory. DuckDB 2.0.1
 /// builds it from the exception type's name, `Out of Memory`, and `Error: `
 /// (`exception.cpp`, `OutOfMemoryException`).
 pub(crate) fn says_out_of_memory(message: &str) -> bool {
@@ -272,7 +272,9 @@ enum Access {
     Convert,
 }
 
-/// [`attach_statement`], for the given access.
+/// [`attach_statement`], for the given access. An attach that writes turns data
+/// inlining off, so every row is in a Parquet file and none in the catalog
+/// (5.4.2 *The catalog's format*).
 fn attach_with(backend: &Backend, access: Access) -> String {
     match backend {
         Backend::DuckLake { data_dir } => format!(
@@ -283,8 +285,8 @@ fn attach_with(backend: &Backend, access: Access) -> String {
                 .replace('\'', "''"),
             match access {
                 Access::Read => ", READ_ONLY",
-                Access::Write => "",
-                Access::Convert => ", AUTOMATIC_MIGRATION true",
+                Access::Write => ", DATA_INLINING_ROW_LIMIT 0",
+                Access::Convert => ", DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION true",
             },
         ),
         Backend::PlainFile(file) => format!(
@@ -522,7 +524,7 @@ mod tests {
         assert_eq!(
             attach_statement(&backend),
             "ATTACH 'ducklake:sqlite:/srv/dp/production/lake/catalog.sqlite' AS lake \
-             (DATA_PATH '/srv/dp/production/lake/data/')"
+             (DATA_PATH '/srv/dp/production/lake/data/', DATA_INLINING_ROW_LIMIT 0)"
         );
     }
 
@@ -572,6 +574,21 @@ mod tests {
             attach_with(&plain, Access::Convert),
             attach_statement(&plain)
         );
+    }
+
+    // Every row is in a Parquet file (5.4.2 *The catalog's format*): DuckLake
+    // would keep a small insert in the catalog, unless told not to.
+    #[test]
+    fn every_attach_that_writes_turns_data_inlining_off() {
+        let ducklake = Backend::DuckLake {
+            data_dir: PathBuf::from("/srv/dp/test"),
+        };
+        for access in [Access::Write, Access::Convert] {
+            assert!(
+                attach_with(&ducklake, access).contains("DATA_INLINING_ROW_LIMIT 0"),
+                "{access:?}"
+            );
+        }
     }
 
     #[test]
