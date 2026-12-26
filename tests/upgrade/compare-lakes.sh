@@ -15,8 +15,12 @@
 # With `gold` it compares only `gold.item_hour` and `gold.price_level_hour`, from
 # the later of the two lakes' first hours to the earlier of their last, for lakes
 # that have since collected or expired different hours. An hour inside that span
-# that one lake lacks is a difference; it prints the span, whose ends are the
-# reader's to check, as a lake that lost its newest hours only shortens it.
+# that one lake lacks is a difference; it prints each lake's first and last
+# hour, which are the reader's to check, as a lake that lost its oldest or newest
+# hours only shortens the span.
+#
+# It reads the catalogs without `dp`'s lock, and a job cannot commit while one is
+# being read: run it on a lake in use only between the jobs' runs.
 #
 # Exits 0 where every table is the same, 1 where one differs, naming it, 64 on a
 # usage error and 2 where a lake could not be read.
@@ -89,7 +93,10 @@ if (($# == 6)); then
         echo "the lakes hold no hour in common" >&2
         exit 2
     fi
-    echo "from $(date -u -d "@$((from / 1000))" +%FT%H) to $(date -u -d "@$((until / 1000))" +%FT%H) UTC"
+    hours() { echo "$(date -u -d "@$(($1 / 1000))" +%FT%H) to $(date -u -d "@$(($2 / 1000))" +%FT%H) UTC"; }
+    echo "old lake: $(hours "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}")"
+    echo "new lake: $(hours "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}")"
+    echo "compared: $(hours "$from" "$until")"
     span="WHERE epoch_ms(hour) BETWEEN $from AND $until"
 fi
 
