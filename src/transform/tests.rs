@@ -3,8 +3,8 @@
 //! rows worked out by hand from 5.2.2's text and the test design's datasets
 //! (TD-A to TD-K), not from the code.
 //!
-//! The lake is a plain DuckDB file under the same name as DuckLake's; DuckLake
-//! itself is first run on E5 (`crate::lake`).
+//! The lake is a plain DuckDB file under the same name as DuckLake's; what runs
+//! DuckLake itself is in `crate::lake`.
 
 use std::cell::Cell;
 use std::time::Duration as StdDuration;

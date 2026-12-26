@@ -1,14 +1,15 @@
 //! The lake: the DuckLake catalog `meta`, `silver`, `gold` and `reference`
 //! live in (5.4.2 *The lake*, `docs/5.4.2-storage-schema.md`).
 //!
-//! **What is tested, and what is not.** The tests of `dp transform` cannot load
-//! DuckLake, so they attach a plain DuckDB file under the same name, `lake`,
+//! **What is tested, and what is not.** The tests of `dp transform` load no
+//! DuckLake: they attach a plain DuckDB file under the same name, `lake`,
 //! through the same code path: [`Backend::PlainFile`] is the one switch. Every
 //! statement `dp` sends therefore uses only what DuckLake supports (no `ENUM`,
 //! no key or `CHECK`, no index, no sequence; an upsert is a delete then an
-//! insert). **DuckLake itself, with its SQLite catalog and its Parquet files,
-//! is first run on E5**: the attach, a transaction across tables, a rollback,
-//! `DELETE` with no `WHERE` and the migrations are what to watch there.
+//! insert). **Of DuckLake itself, with its SQLite catalog and its Parquet files,
+//! CI runs the attach, the conversion of an older catalog and `dp migrate`**, in
+//! one test of `crate::migrate`. The rest is first run on E5: a transaction
+//! across tables, a rollback and `DELETE` with no `WHERE` are what to watch there.
 //!
 //! A job opens the lake under the VM-wide lock; nothing here takes it.
 
@@ -254,7 +255,7 @@ fn lake_data_dir(data_dir: &Path) -> PathBuf {
 /// The `ATTACH` that makes the backend the catalog `lake`.
 ///
 /// DuckLake's `sqlite:` prefix names the catalog's kind: without it DuckLake
-/// takes the file for a DuckDB catalog. E5 is where it is first run.
+/// takes the file for a DuckDB catalog.
 #[cfg(test)]
 pub(crate) fn attach_statement(backend: &Backend) -> String {
     attach_with(backend, Access::Write)
