@@ -435,3 +435,50 @@ fn the_checksum_is_the_sha256_of_the_file() {
     assert_eq!(checksum(&file).unwrap(), Checksum::NoCatalog);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The catalog `dp migrate` made with DuckDB 1.4.5, in DuckLake's format 0.3.
+const CATALOG_0_3: &[u8] = include_bytes!("../../tests/upgrade/catalog-0.3.sqlite");
+
+// DuckLake itself: only a real catalog shows that nothing but `dp migrate`
+// converts it (5.4.2 *The catalog's format*). By hand, once
+// `cargo run --example install_extensions` has installed the extensions:
+// `cargo test --lib older_ducklake -- --ignored`.
+#[test]
+#[ignore = "needs the DuckDB extensions installed"]
+fn a_catalog_an_older_ducklake_wrote_is_converted_by_migrate_and_by_nothing_else() {
+    let mut w = World::new("older-ducklake");
+    w.backend = Backend::DuckLake {
+        data_dir: w.dir.clone(),
+    };
+    std::fs::write(w.catalog(), CATALOG_0_3).unwrap();
+    // The catalog holds the data folder it was made with.
+    duckdb::Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&format!(
+            "LOAD sqlite; ATTACH '{}' AS c (TYPE sqlite); \
+             UPDATE c.ducklake_metadata SET value = '{}/lake/data/' WHERE key = 'data_path';",
+            w.catalog().display(),
+            w.dir.display()
+        ))
+        .unwrap();
+    let before = w.sum();
+
+    let check = w.run(&World::check_args());
+    assert_eq!(check.reason, "LAKE_NOT_AT_IMAGE_LEVEL", "{check:#?}");
+    assert_eq!(check.metadata["lake_level"], "behind");
+    let Err(Failure::Stop(refused)) = Lake::open_at_level(&w.backend, &w.dir.join("tmp")) else {
+        panic!("a job opened an unconverted lake");
+    };
+    assert_eq!(refused.reason, "LAKE_NOT_AT_IMAGE_LEVEL");
+    assert_eq!(w.sum(), before, "neither changed the catalog");
+
+    let report = w.run(&w.args(&before));
+    assert_eq!(exit_status(&report), ExitStatus::Completed, "{report:#?}");
+    let applied = w.record_now().applied.unwrap();
+    assert!(!applied.is_empty(), "the record says the catalog changed");
+    assert_ne!(w.sum(), before);
+    let check = w.run(&World::check_args());
+    assert_eq!(exit_status(&check), ExitStatus::Completed, "{check:#?}");
+    let lake = Lake::open_at_level(&w.backend, &w.dir.join("tmp")).unwrap();
+    assert_eq!(lake.level().unwrap(), Level::Current);
+}

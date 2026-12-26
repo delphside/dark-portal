@@ -1,5 +1,5 @@
 # duckdb is the version the image's `duckdb` crate bundles (../Cargo.toml).
-duckdb==1.4.5
+duckdb==2.0.1
 jinja2==3.1.6
 jupyterlab==4.7.0
 matplotlib==3.11.2

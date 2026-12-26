@@ -16,7 +16,7 @@ FROM rust:1.100.1-slim-bookworm AS builder
 
 # The bundled DuckDB compiles C++ and its build script wants `cc`/`c++`.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential ca-certificates curl unzip \
+    && apt-get install -y --no-install-recommends build-essential ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
@@ -35,27 +35,26 @@ RUN mkdir -p /home/dp \
     && chmod -R a+rX /home/dp/.duckdb
 
 # The DuckDB command-line shell `dp-adhoc` opens a read-only session with
-# (docs/5.3.2 *An ad hoc session*). Its version is the DuckDB `libduckdb-sys`
-# bundles, which `upgrade.sh` in its source names (the `duckdb` crate's own
-# version says nothing about the engine), so the shell loads the extensions
-# installed above, which are that version's. Each architecture's download is
-# checked against its SHA-256, and the build stops where the pinned version is
-# not the bundled one: change the three together.
+# (docs/5.3.2 *An ad hoc session*). Its version is the DuckDB the `duckdb` crate
+# bundles, so the shell loads the extensions installed above: DuckDB keeps them
+# in a folder named for its own version, which is how the build knows the
+# bundled one. Each architecture's download is checked against its SHA-256, and
+# the build stops where the pinned version is not the bundled one: change the
+# three together.
 ARG TARGETARCH
-ARG DUCKDB_CLI_VERSION=1.4.5
-ARG DUCKDB_CLI_SHA256_AMD64=ff4ef9ec59fe3e1a1f3dd1004c6218d1fd59c0533c185c968c4403fd0240d02b
-ARG DUCKDB_CLI_SHA256_ARM64=c6d1c19631bb4d7a2a5dcf30586d888e167ce6fb22396060110c7a32e2bfc298
-RUN bundled=$(sed -n 's/^DUCKDB_VERSION=\${1:-v\(.*\)}$/\1/p' "$CARGO_HOME"/registry/src/*/libduckdb-sys-*/upgrade.sh) \
-    && test "$bundled" = "$DUCKDB_CLI_VERSION" \
+ARG DUCKDB_CLI_VERSION=2.0.1
+ARG DUCKDB_CLI_SHA256_AMD64=b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca
+ARG DUCKDB_CLI_SHA256_ARM64=84e37891fcc45c887e30220f51a4914995cd8174139e87f8efd311ac83c956a7
+RUN test -d "/home/dp/.duckdb/extensions/v${DUCKDB_CLI_VERSION}" \
     && case "$TARGETARCH" in \
         amd64) sum=$DUCKDB_CLI_SHA256_AMD64 ;; \
         arm64) sum=$DUCKDB_CLI_SHA256_ARM64 ;; \
         *) echo "no DuckDB shell pinned for $TARGETARCH" >&2; exit 1 ;; \
     esac \
-    && curl -fsSL -o /tmp/duckdb.zip "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_CLI_VERSION}/duckdb_cli-linux-${TARGETARCH}.zip" \
-    && echo "$sum  /tmp/duckdb.zip" | sha256sum -c - \
-    && unzip -d /usr/local/bin /tmp/duckdb.zip duckdb \
-    && chmod 0755 /usr/local/bin/duckdb && rm /tmp/duckdb.zip
+    && curl -fsSL -o /tmp/duckdb.tar.gz "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_CLI_VERSION}/duckdb-cli-linux-${TARGETARCH}.tar.gz" \
+    && echo "$sum  /tmp/duckdb.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/duckdb.tar.gz -C /usr/local/bin --no-same-owner duckdb \
+    && chmod 0755 /usr/local/bin/duckdb && rm /tmp/duckdb.tar.gz
 
 FROM debian:bookworm-slim AS runtime
 
