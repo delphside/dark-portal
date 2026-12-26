@@ -8,8 +8,8 @@
 //! - a macro for each value: `kind_*`, `outcome_*`, `tier_*`, `rule_*` and
 //!   `warning_*`, named for the value in lower case with `-` as `_`;
 //! - the profile macros of `sql/profiles.sql`, which include `hour_number(hour)`,
-//!   the hours since the epoch, the one place an hour becomes a number in SQL
-//!   (the build has no ICU);
+//!   the hours since the epoch, which the transform's steps and the profile
+//!   compare hours by (the build has no ICU);
 //! - `duration(hours, text)` and `band(time_left, lower_minutes)`, the two
 //!   fixed-value types a rule reads as data.
 

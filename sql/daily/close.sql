@@ -35,7 +35,7 @@ day_item AS (
     GROUP BY dh.day, dh.start_hour, dh.item
 ),
 -- The hourly fill price at that N, in hundredths of a copper, for each hour
--- with any listed.
+-- with a fill price.
 hour_fill AS (
     SELECT dh.day, dh.item,
            fill_price(dh.item, dh.hour, di.default_n) AS fill
