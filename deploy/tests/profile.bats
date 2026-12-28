@@ -77,6 +77,25 @@ print(eval(sys.argv[2]))' "$root/app-profile.toml" "$1"
     [ ! -e "$root/.github/workflows/dp-run.yml" ]
 }
 
+@test "a commit is judged by the run of its push to main, which the board's own reader accepts" {
+    [ "$(profile 'p["release"]["verdict"]')" = "{'source': 'actions', 'event': 'push', 'branches': ['main']}" ]
+    grep -A1 '^  push:' "$root/.github/workflows/rust.yml" | grep -q 'branches: \[main\]'
+    cd "$root"
+    run python3 -c '
+import sys
+sys.path.insert(0, "programme/scripts")
+from board import verdict
+print(verdict.source())'
+    [ "$status" -eq 0 ]
+    [ "$output" = "{'source': 'actions', 'event': 'push', 'branches': ['main']}" ]
+}
+
+@test "a settled issue is announced by the tag's prefix, and no environment names a lock" {
+    [ "$(profile 'p["release"]["announcement"]')" = "Released in v" ]
+    [ "$(profile 'p["release"]["deploy_marker"]')" = "[turpin]" ]
+    [ "$(profile '[n for n, e in p["environments"].items() if "lock" in e]')" = "[]" ]
+}
+
 @test "the image carries the payload" {
     [ "$(profile 'p["ships"]["carries_payload"]')" = True ]
 }
@@ -117,7 +136,8 @@ deploy/dp-adhoc|/usr/local/libexec/dp/{env}/dp-adhoc|0755|False"
     grep -qx '!.turpin-payload' "$root/.dockerignore"
 }
 
-# These two need the programme submodule, which CI's checkout does not fetch.
+# These two, like the verdict test above, need the programme submodule, which
+# CI's checkout fetches; they skip in a clone without it.
 @test "Turpin reads the profile: its own parser accepts every key and the environments are as listed" {
     [ -f "$root/programme/scripts/deliver/turpinlib/profile.py" ] || skip "no programme submodule"
     # Turpin names the checkout it read on standard error; only the print is compared.

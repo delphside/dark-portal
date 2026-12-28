@@ -59,6 +59,18 @@ required_checks = ["ubuntu-24.04-arm"]
 required_hooks = ["pre-deploy", "save-state", "migrate", "smoke", "restore-state"]
 # The milestone is the one gate the owner may set aside, with a reason.
 overridable = ["milestone"]
+# How a comment that `turpin settle` writes on a delivered issue starts, before
+# the version; the board reads a comment starting so as a deploy's.
+announcement = "Released in v"
+# What the board's inbox shows in front of such a comment.
+deploy_marker = "[turpin]"
+
+[release.verdict]
+# Whose result judges a commit for the release gate: the `Rust` workflow's run
+# of a push to `main`, which tests that commit and no merge.
+source = "actions"
+event = "push"
+branches = ["main"]
 
 [ships]
 # The image carries Turpin's payload (the hooks, the host files' sources and the
@@ -70,6 +82,7 @@ carries_payload = true
 non_shipping = [
   'docs/',
   'sizing/',
+  'notebook/',
   '\.github/',
   '\.githooks/',
   '\.claude/',
@@ -84,7 +97,7 @@ non_shipping = [
 
 [scripts]
 # The application's own scripts: a commit to `main` touching one is warned about.
-groups = ["deploy/", "turpin/hooks/", "sizing/"]
+groups = ["deploy/", "turpin/hooks/", "sizing/", "notebook/"]
 
 [versions]
 # The subject of every commit starts with this stamp (CLAUDE.md); group 1 is the
@@ -180,7 +193,7 @@ enable = true
 [[documents.reference]]
 document = "docs/5.4.1-configuration.md"
 files = ["src/", "deploy/dp-run", "deploy/dp-adhoc", "deploy/systemd/", "turpin/hooks/"]
-read = "every `env::var`, `env::var_os` and `required(` or `lookup(` name in `src/config.rs` and `src/cli.rs`; every `const` in `src/` holding a period, interval, timeout, limit or default (not test modules); the variables `deploy/dp-run`, `deploy/dp-adhoc` and the units in `deploy/systemd/` read or set; `turpin/hooks/settings.sh`"
+read = "every `env::var`, `env::var_os` and `required(` or `lookup(` name in `src/config.rs` and `src/cli.rs`; every `const` in `src/` holding a period, interval, timeout, limit or default (not test modules, nor one whose comment calls it an implementation detail or a guard, not a setting); the variables `deploy/dp-run`, `deploy/dp-adhoc` and the units in `deploy/systemd/` read or set; `turpin/hooks/settings.sh`"
 
 [[documents.reference]]
 document = "docs/5.4.2-storage-schema.md"

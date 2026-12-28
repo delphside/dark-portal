@@ -1,7 +1,7 @@
 <!-- markdownlint-disable-file MD041 -->
 <!--
-The rules for the body are in *Changes* in
-[the programme's `CLAUDE.md`](https://github.com/delphside/programme/blob/main/CLAUDE.md#changes).
+The rules for the body are in *Open or land a pull request* in
+[the programme's `CLAUDE.md`](https://github.com/delphside/programme/blob/main/CLAUDE.md#open-or-land-a-pull-request).
 Who reviews, and when Claude merges, is
 [1.2 §2.2](https://github.com/delphside/programme/blob/main/docs/1.2-change-lifecycle.md#22-when-to-branch-and-what-pre-approved-means).
 
