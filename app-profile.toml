@@ -244,7 +244,7 @@ mode = "0644"
 [[documents.reference]]
 document = "docs/5.4.1-configuration.md"
 files = ["src/", "deploy/dp-run", "deploy/dp-adhoc", "deploy/systemd/", "turpin/hooks/"]
-read = "every `env::var`, `env::var_os` and `required(` or `lookup(` name in `src/config.rs` and `src/cli.rs`; every `const` in `src/` holding a period, interval, timeout, limit or default (not test modules); the variables `deploy/dp-run`, `deploy/dp-adhoc` and the units in `deploy/systemd/` read or set; `turpin/hooks/settings.sh`"
+read = "every `env::var`, `env::var_os` and `required(` or `lookup(` name in `src/config.rs` and `src/cli.rs`; every `const` in `src/` holding a period, interval, timeout, limit or default (not test modules, nor one whose comment calls it an implementation detail or a guard, not a setting); the variables `deploy/dp-run`, `deploy/dp-adhoc` and the units in `deploy/systemd/` read or set; `turpin/hooks/settings.sh`"
 
 [[documents.reference]]
 document = "docs/5.4.2-storage-schema.md"
