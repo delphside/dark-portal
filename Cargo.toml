@@ -1,6 +1,6 @@
 [package]
 name = "dp"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Dark Portal: collects the auction house and keeps its history"
 publish = false
