@@ -6,7 +6,7 @@
 
 - The generic rules, skills and agents are in the `programme/` submodule
   (`delphside/programme`), pinned at a commit of this repository's choosing.
-  `.claude/skills` and `.claude/agents` link into it. Run
+  `.claude/skills`, `.claude/agents` and `.claude/rules` link into it. Run
   `git submodule update --init` after a clone or a pull that moves the pin.
 - **The `docs/1.x`, `docs/templates/` and `scripts/` paths and the root README
   in the imported rules are read in `programme/`.** The pinned `programme/` is

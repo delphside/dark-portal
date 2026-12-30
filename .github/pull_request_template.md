@@ -7,7 +7,9 @@ Who reviews, and when Claude merges, is
 
 The `Refs #N` line:
 
-- for an issue, replace `N` with the number of the issue this delivers;
+- for an issue, replace `N` with the number of the issue this is about, and
+  write `Delivers` for `Refs` where the pull request lands a work package
+  finished;
 - for business-as-usual (BAU) work, an activity in
   [1.4's register](https://github.com/delphside/programme/blob/main/docs/1.4-programme-activities.md#the-register),
   replace the line with `Activity: <id>`, and add `Initiative: <id>` on a line

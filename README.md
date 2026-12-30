@@ -17,7 +17,7 @@ of the Delphside programme, and its design is in its main project,
 | [`app-profile.toml`](app-profile.toml) | the technical profile the programme's tooling reads |
 | [`CLAUDE.md`](CLAUDE.md) | the rules Claude follows in this repository, beyond the programme's |
 | [`programme/`](programme/) | the programme's submodule: its generic rules, skills and tooling |
-| [`.claude/`](.claude/) | the Claude settings and hook wrapper, and links into the submodule's skills and agents |
+| [`.claude/`](.claude/) | the Claude settings and hook wrapper, and links into the submodule's skills, agents and rules |
 | [`.github/`](.github/) | the pull request template and the workflows |
 
 The application's records are in the programme repository, under
