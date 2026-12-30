@@ -15,7 +15,10 @@
 #
 # Exits 0 when the files are written, 64 on a usage error, 1 where DuckDB fails.
 set -euo pipefail
-if (($# < 5 || $# > 6)); then
+number='^(0|[1-9][0-9]*)$'
+if (($# < 5 || $# > 6)) || [[ ! "$3" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}$ ]] ||
+    ! date -d "${3/T/ }:00:00 UTC" > /dev/null 2>&1 ||
+    [[ ! "$4" =~ $number || ! "$5" =~ ^[1-9][0-9]*000$ || ! "${6:-0}" =~ $number ]]; then
     sed -n '2,/^set /p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//' >&2
     exit 64
 fi
@@ -53,5 +56,5 @@ COPY (
         CASE WHEN life - age <= 1 THEN 'SHORT' WHEN life - age <= 2 THEN 'MEDIUM'
             WHEN life - age <= 12 THEN 'LONG' ELSE 'VERY_LONG' END AS time_left
     FROM up ORDER BY id
-) TO '$file' (FORMAT PARQUET);" > /dev/null
+) TO '$file' (FORMAT PARQUET);" > /dev/null || exit 1
 done

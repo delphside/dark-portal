@@ -12,7 +12,7 @@
 //!
 //! | The catalog's checksum is | Does | Exits |
 //! | --- | --- | --- |
-//! | `SUM` | writes `FILE` as *migrating*, applies the migrations the lake lacks, writes `FILE` again with the versions applied and the checksum after, makes the ad hoc copy | `0` |
+//! | `SUM` | writes `FILE` as *migrating*, converts the catalog's format where it must (5.4.2 *The catalog's format*), applies the migrations the lake lacks, writes `FILE` again with the versions applied and the checksum after, makes the ad hoc copy | `0` |
 //! | the checksum `FILE` records after migrating | nothing: the migrations are done | `0` |
 //! | neither | nothing | `1` |
 //!

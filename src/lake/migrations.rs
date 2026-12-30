@@ -72,8 +72,8 @@ pub const MIGRATIONS: &[Migration] = &[
 pub enum Level {
     /// The lake has applied exactly the image's migrations.
     Current,
-    /// The lake lacks one of them, or an older DuckLake wrote its catalog: a
-    /// deploy's `migrate` has not run.
+    /// The lake lacks one of them, or DuckLake opens its catalog only by
+    /// converting it: a deploy's `migrate` has not run.
     Behind,
     /// The lake holds a migration the image does not know: a newer image
     /// migrated it.
@@ -235,8 +235,8 @@ impl Lake {
     }
 
     /// The lake's level, opened read-only and writing nothing: `dp migrate
-    /// --check`. A lake with no catalog, or with one an older DuckLake wrote, is
-    /// behind.
+    /// --check`. A lake with no catalog, or with one DuckLake opens only by
+    /// converting it, is behind.
     ///
     /// # Errors
     ///
