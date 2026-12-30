@@ -45,6 +45,9 @@ Thumbs.db
 .claude/*
 !.claude/skills/
 !.claude/agents/
+# The rules Claude Code loads when a matching file is opened: a link into the
+# programme's.
+!.claude/rules
 !.claude/settings.json
 # The wrapper the settings run, which finds the programme's hooks.
 !.claude/programme-hook.sh
