@@ -689,3 +689,29 @@ pub fn reference(lake: &Lake) -> Vec<Reference> {
         .collect::<Result<_, _>>()
         .unwrap()
 }
+
+/// Takes a lake back to where migration 6 left it: `gold.item_hour` without
+/// the fill price's columns, and no record of migration 7.
+pub fn before_migration_7(lake: &Lake) {
+    lake.execute(
+        "ALTER TABLE gold.item_hour DROP COLUMN default_n; \
+         ALTER TABLE gold.item_hour DROP COLUMN fill_price; \
+         ALTER TABLE gold.item_hour DROP COLUMN fill_units; \
+         DELETE FROM meta.migration WHERE version = 7;",
+        "taking migration 7 back",
+    )
+    .unwrap();
+}
+
+/// A query's rows as text, sorted.
+pub fn texts(connection: &Connection, query: &str) -> Vec<String> {
+    connection
+        .prepare(&format!(
+            "SELECT CAST(t AS VARCHAR) FROM ({query}) t ORDER BY 1"
+        ))
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}

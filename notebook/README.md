@@ -13,12 +13,6 @@ The export is in [5.4.2](../docs/5.4.2-storage-schema.md#the-export), and the
 measures are in [5.2.3](../docs/5.2.3-consumable-profiles.md) and
 [5.2.4](../docs/5.2.4-opportunity-screen.md).
 
-> **No release has the opportunity screen until
-> [#8](https://github.com/delphside/dark-portal/issues/8) *WP C Del 3 of 5:
-> cheap high-volume consumables* ships.** On an export without it, the notebook
-> says so and leaves its last two sections empty. Whoever lands #8 removes this
-> note.
-
 ## Set it up
 
 Python 3.11 or later is needed. In this folder, once:

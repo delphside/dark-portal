@@ -1,4 +1,4 @@
-//! `dp export`: the export a client reads with only DuckDB and rsync, as
+//! `dp export`: the export a client reads with only DuckDB, as
 //! 5.4.2 *The export* (`docs/5.4.2-storage-schema.md`) sets it out: which files,
 //! when each is written, and that each is written whole. The exit is 5.2.1
 //! *When it fails* (`docs/5.2.1-collection.md`).
@@ -213,6 +213,12 @@ fn write_all(
         clear_temporary(folder).map_err(|f| Box::new(carried(f, "clearing temporary files")))?;
     }
 
+    let shapes = HOUR_TABLES
+        .iter()
+        .map(|table| Ok((*table, columns(lake, &format!("gold.{table}"))?)))
+        .collect::<Result<Vec<_>, Failure>>()
+        .map_err(|f| Box::new(carried(f, "reading the tables' columns")))?;
+
     // An hour's failure is the hour's: the others are still written. A
     // fundamental one ends the run, since the next write would meet it again.
     let mut stopped = false;
@@ -225,9 +231,11 @@ fn write_all(
         }
         let started = clock.now();
         let mut wrote = false;
-        for table in HOUR_TABLES {
+        for (table, shape) in &shapes {
             let file = hour_file(data_dir, table, hour);
-            if file.exists() {
+            // A committed hour's rows never change, and a migration can change
+            // the table's columns.
+            if file.exists() && has_columns(lake, &file, shape) {
                 continue;
             }
             let select = format!(
@@ -369,13 +377,24 @@ fn columns(lake: &Lake, from: &str) -> Result<String, Failure> {
         .map_err(|e| lake_failure(&e.to_string(), "reading columns"))
 }
 
+/// `file` as a query reads it.
+fn parquet(file: &Path) -> String {
+    format!("read_parquet({})", quoted(&file.to_string_lossy()))
+}
+
+/// Whether `file` has the columns `shape`, as [`columns`] gives them. A file
+/// that cannot be read does not.
+fn has_columns(lake: &Lake, file: &Path, shape: &str) -> bool {
+    columns(lake, &parquet(file)).is_ok_and(|held| held == shape)
+}
+
 /// Whether `file` already holds exactly the rows and columns of `table`. A
 /// file that cannot be read is not the table's.
 fn holds(lake: &Lake, file: &Path, table: &str) -> bool {
-    let from = format!("read_parquet({})", quoted(&file.to_string_lossy()));
-    if !matches!((columns(lake, &from), columns(lake, table)), (Ok(a), Ok(b)) if a == b) {
+    if !columns(lake, table).is_ok_and(|shape| has_columns(lake, file, &shape)) {
         return false;
     }
+    let from = parquet(file);
     lake.connection()
         .query_row(
             &format!(
@@ -402,12 +421,14 @@ fn rewrite_table(lake: &Lake, file: &Path, table: &str) -> Result<bool, Failure>
 ///
 /// The files are found under the variable `export_dir`, which a client sets
 /// to the export's folder before it loads this; unset, it is the working
-/// folder.
+/// folder. A table with a file for each hour is read by column name, because
+/// the files written before a migration and after it can lie side by side: one
+/// past the keep waits for `dp daily`, and one can fail to be rewritten.
 pub(crate) fn profiles_text() -> String {
-    let view = |schema: &str, name: &str, path: &str| {
+    let view = |schema: &str, name: &str, path: &str, options: &str| {
         format!(
             "CREATE OR REPLACE VIEW {schema}.{name} AS \
-             SELECT * FROM read_parquet(getvariable('export_dir') || '/{path}');\n"
+             SELECT * FROM read_parquet(getvariable('export_dir') || '/{path}'{options});\n"
         )
     };
     let mut text = String::from(
@@ -419,11 +440,21 @@ pub(crate) fn profiles_text() -> String {
          CREATE SCHEMA IF NOT EXISTS reference;\n",
     );
     for table in HOUR_TABLES {
-        text.push_str(&view("gold", table, &format!("{table}/*.parquet")));
+        text.push_str(&view(
+            "gold",
+            table,
+            &format!("{table}/*.parquet"),
+            ", union_by_name = true",
+        ));
     }
-    text.push_str(&view("gold", "item_day", "item_day.parquet"));
-    text.push_str(&view("reference", "item", "item.parquet"));
-    text.push_str(&view("reference", "refresh_move", "refresh_move.parquet"));
+    text.push_str(&view("gold", "item_day", "item_day.parquet", ""));
+    text.push_str(&view("reference", "item", "item.parquet", ""));
+    text.push_str(&view(
+        "reference",
+        "refresh_move",
+        "refresh_move.parquet",
+        "",
+    ));
     text.push('\n');
     text.push_str(&settings_sql());
     text.push('\n');

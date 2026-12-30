@@ -1,12 +1,12 @@
-//! The profile views and macros of `sql/profiles.sql`
+//! The profile's and the screen's views and macros of `sql/profiles.sql`
 //! (5.4.2 *Views and macros*, `docs/5.4.2-storage-schema.md`), and the
 //! settings they read.
 //!
 //! The SQL is written once, over the names of the gold and reference tables,
 //! so that `dp` loads it over the lake and a client loads it over the export.
-//! Its three windows are settings, held in [`crate::settings::profiles`]; the
-//! SQL reads them as macros that [`settings_sql`] makes from those constants,
-//! so no number is written twice. A client's `export/profiles.sql` carries
+//! The settings it reads are held in [`crate::settings::profiles`] and
+//! [`crate::settings::screen`]; the SQL reads them as macros that
+//! [`settings_sql`] makes from those constants, so no number is written twice. A client's `export/profiles.sql` carries
 //! that SQL ahead of this file's.
 
 use super::Lake;
@@ -14,23 +14,62 @@ use crate::collect::failure::Failure;
 use crate::settings::profiles::{
     DEFAULT_N_WINDOW_DAYS, DEPTH_LADDER_CUTOFF_HOURS, TURNOVER_WINDOW_HOURS,
 };
+use crate::settings::screen::{
+    AUCTION_CUT_PERCENT, LASTING_DIP_PERCENT, LEAST_COPPER_PER_HOUR, LEAST_MARGIN_PERCENT,
+    LEAST_USUAL_PRICE_HOURS, USUAL_PRICE_WINDOW_DAYS,
+};
 
 /// `sql/profiles.sql`, embedded.
 pub const PROFILES_SQL: &str = include_str!("../../sql/profiles.sql");
 
 pub(crate) const HOURS_PER_DAY: u32 = 24;
 
-/// The macros `sql/profiles.sql` reads its windows from, made from the
-/// settings.
-pub fn settings_sql() -> String {
-    format!(
-        "CREATE OR REPLACE TEMP MACRO default_n_window_hours() AS {};\n\
-         CREATE OR REPLACE TEMP MACRO turnover_window_hours() AS {TURNOVER_WINDOW_HOURS};\n\
-         CREATE OR REPLACE TEMP MACRO depth_ladder_cutoff_hours() AS \
-         {DEPTH_LADDER_CUTOFF_HOURS};\n",
-        DEFAULT_N_WINDOW_DAYS * HOURS_PER_DAY
-    )
+/// The macros `sql/profiles.sql` reads its settings from, by name and value.
+pub(crate) fn settings_macros() -> [(&'static str, String); 9] {
+    [
+        (
+            "default_n_window_hours",
+            (DEFAULT_N_WINDOW_DAYS * HOURS_PER_DAY).to_string(),
+        ),
+        ("turnover_window_hours", TURNOVER_WINDOW_HOURS.to_string()),
+        (
+            "depth_ladder_cutoff_hours",
+            DEPTH_LADDER_CUTOFF_HOURS.to_string(),
+        ),
+        (
+            "usual_price_window_hours",
+            (USUAL_PRICE_WINDOW_DAYS * HOURS_PER_DAY).to_string(),
+        ),
+        (
+            "least_usual_price_hours",
+            LEAST_USUAL_PRICE_HOURS.to_string(),
+        ),
+        ("auction_cut", share(AUCTION_CUT_PERCENT)),
+        ("least_margin", share(LEAST_MARGIN_PERCENT)),
+        ("least_gold_per_hour", LEAST_COPPER_PER_HOUR.to_string()),
+        ("lasting_dip_share", share(LASTING_DIP_PERCENT)),
+    ]
 }
+
+/// A percentage as a share of 1, written as a decimal so that DuckDB computes
+/// with it exactly.
+fn share(percent: u32) -> String {
+    format!("{}.{:02}", percent / 100, percent % 100)
+}
+
+/// The SQL that makes [`settings_macros`].
+pub fn settings_sql() -> String {
+    settings_macros()
+        .iter()
+        .map(|(name, value)| format!("CREATE OR REPLACE TEMP MACRO {name}() AS {value};\n"))
+        .collect()
+}
+
+/// The columns of `gold.item_hour` a test's own rows give, in order; it leaves
+/// the fill price's null.
+#[cfg(test)]
+pub(crate) const ITEM_HOUR_COLUMNS: &str = "(item, hour, lowest, units_listed, listings, \
+     posted_units, sold_floor_units, sold_estimate_units, expired_units, cancelled_units, span)";
 
 impl Lake {
     /// Loads the profile views and macros on this connection, as temporary
@@ -49,7 +88,7 @@ mod tests {
     use crate::lake::Backend;
     use crate::types::{Hour, SECONDS_PER_HOUR};
 
-    /// Hour 0 of the tests' own count: a few days into 2026.
+    /// Hour 0 of the tests' own count: 2027-01-15 08:00 UTC.
     const BASE: i64 = 500_000;
 
     fn lake(name: &str) -> (Lake, std::path::PathBuf) {
@@ -97,7 +136,10 @@ mod tests {
             })
             .collect();
         lake.execute(
-            &format!("INSERT INTO gold.item_hour VALUES {};", values.join(", ")),
+            &format!(
+                "INSERT INTO gold.item_hour {ITEM_HOUR_COLUMNS} VALUES {};",
+                values.join(", ")
+            ),
             "seeding item_hour",
         )
         .unwrap();
@@ -180,14 +222,26 @@ mod tests {
     #[test]
     fn the_windows_are_the_settings_and_written_nowhere_else() {
         let settings = settings_sql();
-        assert!(settings.contains("default_n_window_hours() AS 168;"));
-        assert!(settings.contains("turnover_window_hours() AS 24;"));
-        assert!(settings.contains("depth_ladder_cutoff_hours() AS 48;"));
+        for value in [
+            "default_n_window_hours() AS 168;",
+            "turnover_window_hours() AS 24;",
+            "depth_ladder_cutoff_hours() AS 48;",
+            "usual_price_window_hours() AS 336;",
+            "least_usual_price_hours() AS 72;",
+            "auction_cut() AS 0.05;",
+            "least_margin() AS 0.05;",
+            "least_gold_per_hour() AS 1000000;",
+            "lasting_dip_share() AS 0.10;",
+        ] {
+            assert!(settings.contains(value), "{value}");
+        }
         for line in PROFILES_SQL
             .lines()
             .filter(|l| !l.trim_start().starts_with("--"))
         {
-            for number in ["168", "24", "48", "7"] {
+            for number in [
+                "168", "24", "48", "7", "336", "14", "72", "05", "10", "1000000",
+            ] {
                 assert!(
                     !line
                         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -578,6 +632,8 @@ mod tests {
     fn depth_ladder_accumulates_units_at_or_below_each_price() {
         let (lake, _dir) = lake("ladder-cum");
         td_j(&lake);
+        // Another hour's levels are not the ladder's.
+        insert_levels(&lake, 1, 1, &[(50, 7)]);
         insert_hours(&lake, &series(1, 0..24, 2));
         let rows = ladder(&lake, 1, 0);
         assert_eq!(
@@ -1143,7 +1199,7 @@ mod tests {
         let (lake, _dir) = lake("profile-load");
         lake.execute(
             &format!(
-                "INSERT INTO gold.item_hour SELECT CAST(i AS UINTEGER), \
+                "INSERT INTO gold.item_hour {ITEM_HOUR_COLUMNS} SELECT CAST(i AS UINTEGER), \
                  epoch_ms(CAST(h + {BASE} AS BIGINT) * 3600000)::TIMESTAMPTZ, 100, 50, 5, 1, 1, \
                  CAST((i + h) % 7 AS UBIGINT), 0, 0, 1 FROM range(10500) a(i), range(168) b(h);\
                  INSERT INTO gold.price_level_hour SELECT CAST(i AS UINTEGER), \

@@ -59,6 +59,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "refresh-move",
         sql: include_str!("../../sql/migrations/006-refresh-move.sql"),
     },
+    Migration {
+        version: 7,
+        name: "item-hour-fill",
+        sql: include_str!("../../sql/migrations/007-item-hour-fill.sql"),
+    },
 ];
 
 /// How the lake's migration level stands against the image's: the migrations
@@ -321,7 +326,7 @@ mod tests {
     #[test]
     fn an_empty_lake_gets_every_migration_in_order() {
         let (lake, _dir) = open("empty");
-        assert_eq!(lake.migrate(now()).unwrap(), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(lake.migrate(now()).unwrap(), vec![1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(
             tables(&lake),
             [
@@ -357,7 +362,8 @@ mod tests {
                 (3, "gold".to_owned()),
                 (4, "reference".to_owned()),
                 (5, "day-closed".to_owned()),
-                (6, "refresh-move".to_owned())
+                (6, "refresh-move".to_owned()),
+                (7, "item-hour-fill".to_owned())
             ]
         );
     }
@@ -374,7 +380,7 @@ mod tests {
                  (1, DATE '2026-11-21', 1, NULL, 1, 1, 1, 1, 24)",
             )
             .unwrap();
-        assert_eq!(lake.migrate(now()).unwrap(), vec![5, 6]);
+        assert_eq!(lake.migrate(now()).unwrap(), vec![5, 6, 7]);
         let days: Vec<String> = lake
             .connection()
             .prepare("SELECT CAST(day AS VARCHAR) FROM meta.day_closed ORDER BY day")
@@ -403,7 +409,7 @@ mod tests {
             .connection()
             .query_row("SELECT count(*) FROM meta.migration", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(records, 6);
+        assert_eq!(records, 7);
     }
 
     #[test]
@@ -423,7 +429,7 @@ mod tests {
     fn a_migration_that_fails_leaves_nothing_of_itself() {
         let (lake, _dir) = open("fails");
         lake.migrate(now()).unwrap();
-        // Version 7 half-works: its first statement is fine, its second is not.
+        // Version 8 half-works: its first statement is fine, its second is not.
         let broken = [
             MIGRATIONS[0],
             MIGRATIONS[1],
@@ -431,8 +437,9 @@ mod tests {
             MIGRATIONS[3],
             MIGRATIONS[4],
             MIGRATIONS[5],
+            MIGRATIONS[6],
             Migration {
-                version: 7,
+                version: 8,
                 name: "broken",
                 sql: "CREATE TABLE silver.half (x INTEGER); CREATE TABLE no_such_schema.t (x INTEGER);",
             },
@@ -440,7 +447,7 @@ mod tests {
         let Err(Failure::Stop(report)) = lake.migrate_with(&broken, now()) else {
             panic!("expected a stop");
         };
-        assert_eq!(report.metadata["migration"], "7");
+        assert_eq!(report.metadata["migration"], "8");
         assert!(!tables(&lake).contains(&"silver.half".to_owned()));
         let versions: Vec<u32> = lake
             .connection()
@@ -450,7 +457,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(versions, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(versions, [1, 2, 3, 4, 5, 6, 7]);
         // The lake still works after the rollback.
         assert!(lake.migrate(now()).unwrap().is_empty());
     }

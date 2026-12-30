@@ -26,6 +26,7 @@ use crate::collect::test_support::{SECRET, Stub, TOKEN};
 use crate::collect::window::window_end;
 use crate::config::Secret;
 use crate::error::{Severity, exit_status};
+use crate::lake::ITEM_HOUR_COLUMNS;
 use crate::settings::collection::HTTP_TIMEOUT_SNAPSHOT;
 use crate::settings::scheduling::LOCK_WAIT;
 use crate::settings::scheduling::{
@@ -85,7 +86,7 @@ fn hour(lake: &Lake, n: i64, span: Option<u16>, rows: &[Row]) {
         let flow = |i: usize| row.flows.map_or("NULL".to_owned(), |f| f[i].to_string());
         let units: u32 = row.levels.iter().map(|(_, units)| units).sum();
         sql.push_str(&format!(
-            "INSERT INTO gold.item_hour VALUES ({}, {}, {}, {units}, {}, {}, {}, {}, {}, {}, {});",
+            "INSERT INTO gold.item_hour {ITEM_HOUR_COLUMNS} VALUES ({}, {}, {}, {units}, {}, {}, {}, {}, {}, {}, {});",
             row.item,
             at(n),
             row.levels
@@ -1719,7 +1720,7 @@ fn old_gold(w: &World, n: i64) {
     w.open()
         .execute(
             &format!(
-                "INSERT INTO gold.item_hour VALUES (1, {0}, 5, 1, 1, 0, 0, 0, 0, 0, 1); \
+                "INSERT INTO gold.item_hour {ITEM_HOUR_COLUMNS} VALUES (1, {0}, 5, 1, 1, 0, 0, 0, 0, 0, 1); \
                  INSERT INTO gold.price_level_hour VALUES (1, {0}, 5, 1, 1);",
                 at(n)
             ),

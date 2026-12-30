@@ -85,6 +85,9 @@ macro_rules! fixed_values {
     };
 }
 
+/// 1 gold is 100 silver, and 1 silver is 100 copper.
+pub const COPPER_PER_GOLD: u64 = 100 * 100;
+
 /// An amount of money: 1 gold is 100 silver, and 1 silver is 100 copper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Copper(pub u64);

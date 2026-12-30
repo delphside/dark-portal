@@ -6,5 +6,6 @@
 pub mod collection;
 pub mod profiles;
 pub mod scheduling;
+pub mod screen;
 pub mod storage;
 pub mod transform;
