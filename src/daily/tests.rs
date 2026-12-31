@@ -756,6 +756,40 @@ fn daily_closes_a_backlog_one_day_to_a_statement_oldest_first() {
 }
 
 #[test]
+fn a_backlog_that_fails_before_its_commit_closes_no_day_and_the_next_run_closes_all() {
+    // R2 of the backlog close: the days are closed in one transaction, so a
+    // failure after every day's statement leaves no day's rows and no day
+    // recorded, and the next run closes all three.
+    let w = World::new("daily-backlog-rolls-back");
+    {
+        let lake = w.open();
+        flat(&lake, 0..72, true);
+    }
+    let at = "2026-11-23T00:50:00Z";
+    let report = run_hooked(
+        &w.config,
+        &FakeClock::at(at),
+        nowhere(),
+        &w.backend(),
+        None,
+        &|| Err(io_failure(&io::Error::other("x"), "hook")),
+        &export::publish,
+    );
+    assert_ne!(code(&report), 0, "{report:?}");
+    assert!(day_rows(&w).is_empty(), "{:?}", day_rows(&w));
+    assert_eq!(count(&w, "SELECT count(*) FROM meta.day_closed"), 0);
+
+    let report = go_at(&w, at, None);
+    assert_eq!(code(&report), 0, "{report:?}");
+    assert_eq!(
+        report.metadata["days_closed"],
+        "2026-11-20,2026-11-21,2026-11-22"
+    );
+    assert_eq!(day_rows(&w).len(), 3);
+    assert_eq!(count(&w, "SELECT count(*) FROM meta.day_closed"), 3);
+}
+
+#[test]
 fn daily_closes_a_day_whose_midnight_is_past_the_keep_but_whose_hours_remain() {
     // At 2026-12-30 00:50 the oldest hour kept is 2026-12-02 00:50. The day
     // 2026-12-02 has its 00:00 past the keep and its other hours in the lake:
