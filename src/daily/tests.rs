@@ -727,10 +727,10 @@ fn daily_closes_every_closable_day_not_yet_closed() {
 
 #[test]
 fn daily_closes_a_backlog_one_day_to_a_statement_oldest_first() {
-    // #113 R1: three closable days are closed by three runs of `close.sql`,
-    // oldest first, each adding one day, so a statement's memory is one day's
-    // whatever the backlog; R2: all in the one transaction, so the run still
-    // records all three.
+    // R1 of the backlog close: three closable days are closed by three runs of
+    // `close.sql`, oldest first, each with that day alone in `closing_day`, all
+    // it reads, so a statement's memory is one day's whatever the backlog. R2:
+    // all in the one transaction, so the run records all three.
     let w = World::new("daily-backlog");
     {
         let lake = w.open();
@@ -739,11 +739,19 @@ fn daily_closes_a_backlog_one_day_to_a_statement_oldest_first() {
     super::close::statements::take();
     let report = go_at(&w, "2026-11-23T00:50:00Z", None);
     assert_eq!(code(&report), 0, "{report:?}");
-    assert_eq!(super::close::statements::take(), vec![1, 2, 3]);
+    assert_eq!(
+        super::close::statements::take(),
+        vec![
+            vec!["2026-11-20".to_owned()],
+            vec!["2026-11-21".to_owned()],
+            vec!["2026-11-22".to_owned()],
+        ]
+    );
     assert_eq!(
         report.metadata["days_closed"],
         "2026-11-20,2026-11-21,2026-11-22"
     );
+    assert_eq!(day_rows(&w).len(), 3);
     assert_eq!(count(&w, "SELECT count(*) FROM meta.day_closed"), 3);
 }
 

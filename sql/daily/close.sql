@@ -1,17 +1,15 @@
--- `dp daily`'s close of the days in `closing_day`: each item's `gold.item_day`
--- row for each of them (docs/5.2.3-consumable-profiles.md *History*,
+-- `dp daily`'s close of the day in `closing_day`: each item's `gold.item_day`
+-- row for it (docs/5.2.3-consumable-profiles.md *History*,
 -- docs/5.4.2-storage-schema.md `gold`). Runs inside the close's one
 -- transaction, with the profile macros loaded (`fill_price`, `default_n`).
 --
 -- Reads:   closing_day(day, start_hour, first_hour, last_hour, hours_held):
---          the days to close, the day's 00:00, its first and last hours as
+--          one row, the day to close, its 00:00, its first and last hours as
 --          hour numbers (the first hour collected, where it is inside the
---          day), and the hours of it that have a snapshot; and the variable
---          closing_date, the one of them this run closes.
+--          day), and the hours of it that have a snapshot. `close` in
+--          src/daily/close.rs runs this once for each day to close, with that
+--          day alone in `closing_day`.
 -- Writes:  gold.item_day, a row for each item with a row in any hour of the day.
---
--- It is run once for each day, so that its working set is one day's whatever
--- the number of days to close (#113).
 --
 -- The aliases are not the profile macros' own (`held`, `hist`, `lvl`, `flow`,
 -- `want`, `filled`, `level`, and so on): a macro's argument such as `dh.item`
@@ -19,13 +17,10 @@
 
 INSERT INTO gold.item_day (item, day, lowest, median_fill_price, default_n,
                            posted_units, sold_floor_units, sold_estimate_units, hours_held)
-WITH one_day AS (
-    SELECT * FROM closing_day WHERE day = getvariable('closing_date')
-),
-day_hour AS (
+WITH day_hour AS (
     SELECT c.day, c.start_hour, i.item, i.hour, i.lowest, i.posted_units,
            i.sold_floor_units, i.sold_estimate_units
-    FROM one_day c
+    FROM closing_day c
     JOIN gold.item_hour i
       ON hour_number(i.hour) BETWEEN c.first_hour AND c.last_hour
 ),
@@ -76,6 +71,6 @@ SELECT di.item, di.day, di.lowest,
        di.default_n, di.posted_units, di.sold_floor_units, di.sold_estimate_units,
        c.hours_held
 FROM day_item di
-JOIN one_day c ON c.day = di.day
+JOIN closing_day c ON c.day = di.day
 LEFT JOIN medians md ON md.day = di.day AND md.item = di.item
 ORDER BY di.day, di.item;

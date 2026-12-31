@@ -12,18 +12,22 @@
 //! the transaction that closes it for every day closed, one in which no item
 //! had a row included, or where `gold.item_day` already has rows of it (a lake
 //! rebuilt with `item_day` restored). The rows of such a day are never
-//! recomputed: the close only records it, in the transaction of the others. A
-//! closable day not closed is closed, every one in one
-//! transaction, which is the run's pivot, by one statement for each day, oldest
-//! first, so that a statement's memory is one day's however many there are. The day before today (UTC) must be
-//! closable or the run does nothing and ends `75` ([`Closing::NotYet`]): a day
-//! that cannot yet be closed is no reason to close an older one, and the next
-//! run decides all of them again. A day whose 00:00 is past the hourly keep but
-//! whose later hours are not is closed, since expiry runs after the close. A
-//! closable day never closed whose every hour is past the hourly keep cannot be
-//! closed, since its hours are gone: it is reported in [`Closing::Closed`]'s
-//! `expired` once, and recorded in `meta.day_expired` in the same transaction,
-//! so the next run does not report it again.
+//! recomputed: the close only records it, in the transaction of the others.
+//!
+//! Every closable day not closed is closed in one transaction, whose commit is
+//! the run's pivot. Each day is closed by its own run of `close.sql`, oldest
+//! first, with `closing_day` holding that day alone, so a statement's memory is
+//! one day's however many days there are to close.
+//!
+//! The day before today (UTC) must be closable or the run does nothing and
+//! ends `75` ([`Closing::NotYet`]): a day that cannot yet be closed is no
+//! reason to close an older one, and the next run decides all of them again. A
+//! day whose 00:00 is past the hourly keep but whose later hours are not is
+//! closed, since expiry runs after the close. A closable day never closed whose
+//! every hour is past the hourly keep cannot be closed, since its hours are
+//! gone: it is reported in [`Closing::Closed`]'s `expired` once, and recorded
+//! in `meta.day_expired` in the same transaction, so the next run does not
+//! report it again.
 
 use std::collections::BTreeSet;
 
@@ -93,8 +97,7 @@ fn numbers(lake: &Lake, sql: &str, doing: &str) -> Result<BTreeSet<i64>, Failure
         .map_err(|e| lake_failure(&e.to_string(), doing))
 }
 
-/// Closes every closable day not yet closed at `now`, in one transaction, one
-/// statement a day;
+/// Closes every closable day not yet closed at `now`, in one transaction;
 /// `before_commit` runs in it, before the commit, and a failure of it rolls the
 /// transaction back. The profile macros must be loaded on the lake.
 pub(crate) fn close(
@@ -161,48 +164,47 @@ pub(crate) fn close(
     }
 
     let doing = "closing the days";
+    // A row of `closing_day` for each day to close.
+    let rows: Vec<String> = days
+        .iter()
+        .map(|&day| {
+            let from = first.max(first_hour_of(day));
+            let to = first_hour_of(day + 1) - 1;
+            let held = processed.range(from..=to).count();
+            format!(
+                "(DATE '{}', {}, {from}, {to}, {held})",
+                date_of(day),
+                timestamp(Hour(first_hour_of(day)).start().expect("an hour in range"))
+            )
+        })
+        .collect();
     if !days.is_empty() {
         lake.execute(
             "CREATE OR REPLACE TEMP TABLE closing_day(day DATE, start_hour TIMESTAMPTZ, \
              first_hour BIGINT, last_hour BIGINT, hours_held UTINYINT);",
             doing,
         )?;
-        let rows: Vec<String> = days
-            .iter()
-            .map(|&day| {
-                let from = first.max(first_hour_of(day));
-                let to = first_hour_of(day + 1) - 1;
-                let held = processed.range(from..=to).count();
-                format!(
-                    "(DATE '{}', {}, {from}, {to}, {held})",
-                    date_of(day),
-                    timestamp(Hour(first_hour_of(day)).start().expect("an hour in range"))
-                )
-            })
-            .collect();
-        lake.execute(
-            &format!("INSERT INTO closing_day VALUES {};", rows.join(", ")),
-            doing,
-        )?;
     }
     let recorded_at = timestamp(now);
     let result = (|| {
         lake.begin()?;
-        if !days.is_empty() {
-            // One statement a day, oldest first: its working set is one
-            // day's, whatever the backlog (#113).
-            for &day in &days {
-                lake.execute(
-                    &format!("SET VARIABLE closing_date = DATE '{}';", date_of(day)),
-                    doing,
-                )?;
-                lake.execute(CLOSE_SQL, doing)?;
-                #[cfg(test)]
-                statements::note(lake);
-            }
-            // Every day closed is recorded, one with no item row too.
+        for row in &rows {
             lake.execute(
-                &format!("INSERT INTO meta.day_closed SELECT day, {recorded_at} FROM closing_day;"),
+                &format!("DELETE FROM closing_day; INSERT INTO closing_day VALUES {row};"),
+                doing,
+            )?;
+            #[cfg(test)]
+            statements::note(lake);
+            lake.execute(CLOSE_SQL, doing)?;
+        }
+        if !days.is_empty() {
+            // Every day closed is recorded, one with no item row too.
+            let closed: Vec<String> = days
+                .iter()
+                .map(|&day| format!("(DATE '{}', {recorded_at})", date_of(day)))
+                .collect();
+            lake.execute(
+                &format!("INSERT INTO meta.day_closed VALUES {};", closed.join(", ")),
                 doing,
             )?;
         }
@@ -239,9 +241,8 @@ pub(crate) fn close(
     })
 }
 
-/// A test's view of the close's statements: after each run of `close.sql`, how
-/// many days `gold.item_day` holds in the close's transaction. Nothing in the
-/// product reads it.
+/// A test's view of the close's statements: before each run of `close.sql`,
+/// the days `closing_day` holds, which are all that the run reads.
 #[cfg(test)]
 pub(crate) mod statements {
     use std::cell::RefCell;
@@ -249,21 +250,25 @@ pub(crate) mod statements {
     use crate::lake::Lake;
 
     thread_local! {
-        static DAYS: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
+        static DAYS: RefCell<Vec<Vec<String>>> = const { RefCell::new(Vec::new()) };
     }
 
     pub(super) fn note(lake: &Lake) {
-        let days: i64 = lake
+        let mut statement = lake
             .connection()
-            .query_row("SELECT count(DISTINCT day) FROM gold.item_day", [], |r| {
-                r.get(0)
-            })
-            .expect("counting the days held");
+            .prepare("SELECT CAST(day AS VARCHAR) FROM closing_day ORDER BY day")
+            .expect("reading the days to close");
+        let days = statement
+            .query_map([], |r| r.get::<_, String>(0))
+            .expect("reading the days to close")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("reading the days to close");
         DAYS.with(|d| d.borrow_mut().push(days));
     }
 
-    /// The counts noted on this thread since the last call, oldest first.
-    pub(crate) fn take() -> Vec<i64> {
+    /// The days noted on this thread since the last call, a list for each run
+    /// of `close.sql`, oldest run first.
+    pub(crate) fn take() -> Vec<Vec<String>> {
         DAYS.with(|d| std::mem::take(&mut *d.borrow_mut()))
     }
 }
