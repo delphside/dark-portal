@@ -14,10 +14,9 @@
 //! rebuilt with `item_day` restored). The rows of such a day are never
 //! recomputed: the close only records it, in the transaction of the others.
 //!
-//! Every closable day not closed is closed in one transaction, whose commit is
-//! the run's pivot. Each day is closed by its own run of `close.sql`, oldest
-//! first, with `closing_day` holding that day alone, so a statement's memory is
-//! one day's however many days there are to close.
+//! Every closable day not closed is closed in one transaction, each day by its
+//! own run of `close.sql` with that day alone in `closing_day`, oldest first
+//! (5.2.8 *Closing a day*, `docs/5.2.8-the-daily-run.md`).
 //!
 //! The day before today (UTC) must be closable or the run does nothing and
 //! ends `75` ([`Closing::NotYet`]): a day that cannot yet be closed is no
@@ -242,7 +241,7 @@ pub(crate) fn close(
 }
 
 /// A test's view of the close's statements: before each run of `close.sql`,
-/// the days `closing_day` holds, which are all that the run reads.
+/// the days `closing_day` holds, the days to close that the run sees.
 #[cfg(test)]
 pub(crate) mod statements {
     use std::cell::RefCell;
