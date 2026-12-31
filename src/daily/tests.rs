@@ -766,6 +766,7 @@ fn a_backlog_that_fails_before_its_commit_closes_no_day_and_the_next_run_closes_
         flat(&lake, 0..72, true);
     }
     let at = "2026-11-23T00:50:00Z";
+    super::close::statements::take();
     let report = run_hooked(
         &w.config,
         &FakeClock::at(at),
@@ -776,6 +777,16 @@ fn a_backlog_that_fails_before_its_commit_closes_no_day_and_the_next_run_closes_
         &export::publish,
     );
     assert_ne!(code(&report), 0, "{report:?}");
+    // It failed after every day's statement had run.
+    assert_eq!(
+        super::close::statements::take(),
+        vec![
+            vec!["2026-11-20".to_owned()],
+            vec!["2026-11-21".to_owned()],
+            vec!["2026-11-22".to_owned()],
+        ]
+    );
+    assert!(format!("{report:?}").contains("hook"), "{report:?}");
     assert!(day_rows(&w).is_empty(), "{:?}", day_rows(&w));
     assert_eq!(count(&w, "SELECT count(*) FROM meta.day_closed"), 0);
 
