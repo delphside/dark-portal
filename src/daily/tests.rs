@@ -728,8 +728,8 @@ fn daily_closes_every_closable_day_not_yet_closed() {
 #[test]
 fn daily_closes_a_backlog_one_day_to_a_statement_oldest_first() {
     // R1 of the backlog close: three closable days are closed by three runs of
-    // `close.sql`, oldest first, each with that day alone in `closing_day`, all
-    // it reads, so a statement's memory is one day's whatever the backlog. R2:
+    // `close.sql`, oldest first, each with that day alone in `closing_day`, so a
+    // statement's memory is one day's whatever the backlog. R2:
     // all in the one transaction, so the run records all three.
     let w = World::new("daily-backlog");
     {
