@@ -7,7 +7,7 @@
 //! `dp-run` mounts the run folder and passes `DP_RUN_DIR`, `DP_STATE_FILE` and
 //! `DP_RUN_IMAGE` ([`RunContext`]). A run with no `DP_STATE_FILE`, such as a
 //! deploy hook's, reads the state as `changing`: it is a run that no state says
-//! may write. Guard 2, the migration level, is
+//! may write. Guard 2, the level of the lake, is
 //! [`Lake::open_at_level`](crate::lake::Lake::open_at_level); `dp probe` runs
 //! neither guard, and `dp migrate` neither.
 //!

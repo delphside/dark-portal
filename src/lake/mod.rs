@@ -1,14 +1,15 @@
 //! The lake: the DuckLake catalog `meta`, `silver`, `gold` and `reference`
 //! live in (5.4.2 *The lake*, `docs/5.4.2-storage-schema.md`).
 //!
-//! **What is tested, and what is not.** The tests of `dp transform` cannot load
-//! DuckLake, so they attach a plain DuckDB file under the same name, `lake`,
+//! **What is tested, and what is not.** The tests of `dp transform` load no
+//! DuckLake: they attach a plain DuckDB file under the same name, `lake`,
 //! through the same code path: [`Backend::PlainFile`] is the one switch. Every
 //! statement `dp` sends therefore uses only what DuckLake supports (no `ENUM`,
 //! no key or `CHECK`, no index, no sequence; an upsert is a delete then an
-//! insert). **DuckLake itself, with its SQLite catalog and its Parquet files,
-//! is first run on E5**: the attach, a transaction across tables, a rollback,
-//! `DELETE` with no `WHERE` and the migrations are what to watch there.
+//! insert). **Of DuckLake itself, with its SQLite catalog and its Parquet files,
+//! CI runs the attach, the conversion of an older catalog and `dp migrate`**, in
+//! one test of `crate::migrate`. The rest is first run on E5: a transaction
+//! across tables, a rollback and `DELETE` with no `WHERE` are what to watch there.
 //!
 //! A job opens the lake under the VM-wide lock; nothing here takes it.
 
@@ -202,7 +203,7 @@ pub(crate) fn lake_failure(message: &str, doing: &str) -> Failure {
     ))
 }
 
-/// Whether a message from DuckDB says the job ran out of memory. DuckDB 1.4.5
+/// Whether a message from DuckDB says the job ran out of memory. DuckDB 2.0.1
 /// builds it from the exception type's name, `Out of Memory`, and `Error: `
 /// (`exception.cpp`, `OutOfMemoryException`).
 pub(crate) fn says_out_of_memory(message: &str) -> bool {
@@ -254,15 +255,28 @@ fn lake_data_dir(data_dir: &Path) -> PathBuf {
 /// The `ATTACH` that makes the backend the catalog `lake`.
 ///
 /// DuckLake's `sqlite:` prefix names the catalog's kind: without it DuckLake
-/// takes the file for a DuckDB catalog. E5 is where it is first run.
+/// takes the file for a DuckDB catalog.
 #[cfg(test)]
 pub(crate) fn attach_statement(backend: &Backend) -> String {
-    attach_with(backend, false)
+    attach_with(backend, Access::Write)
 }
 
-/// [`attach_statement`], or its read-only form, which `dp migrate --check`
-/// uses so that it writes nothing.
-fn attach_with(backend: &Backend, read_only: bool) -> String {
+/// What an attach may do to the lake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// Reads only: `dp migrate --check`, so that it writes nothing.
+    Read,
+    /// Reads and writes a catalog DuckLake opens as it is: every job.
+    Write,
+    /// As `Write`, and first converts a catalog DuckLake will not open without
+    /// converting, which cannot be undone: `dp migrate` alone.
+    Convert,
+}
+
+/// [`attach_statement`], for the given access. An attach that writes turns data
+/// inlining off, so every row is in a Parquet file and none in the catalog
+/// (5.4.2 *The catalog's format*).
+fn attach_with(backend: &Backend, access: Access) -> String {
     match backend {
         Backend::DuckLake { data_dir } => format!(
             "ATTACH 'ducklake:sqlite:{}' AS {CATALOG} (DATA_PATH '{}/'{})",
@@ -270,13 +284,55 @@ fn attach_with(backend: &Backend, read_only: bool) -> String {
             lake_data_dir(data_dir)
                 .to_string_lossy()
                 .replace('\'', "''"),
-            if read_only { ", READ_ONLY" } else { "" },
+            match access {
+                Access::Read => ", READ_ONLY",
+                Access::Write => ", DATA_INLINING_ROW_LIMIT 0",
+                Access::Convert => ", DATA_INLINING_ROW_LIMIT 0, AUTOMATIC_MIGRATION true",
+            },
         ),
         Backend::PlainFile(file) => format!(
             "ATTACH {} AS {CATALOG}{}",
             crate::collect::snapshot::quoted(&file.to_string_lossy()),
-            if read_only { " (READ_ONLY)" } else { "" },
+            // A plain file has no format to convert.
+            match access {
+                Access::Read => " (READ_ONLY)",
+                Access::Write | Access::Convert => "",
+            },
         ),
+    }
+}
+
+/// Whether DuckLake refused the attach because the catalog's format is one it
+/// opens only by converting it: older than 1.0, for DuckLake 1.1, which opens a
+/// 1.0 catalog as it is. It writes `DuckLake catalog version mismatch: catalog
+/// version is 0.3, but the extension requires version 1.1`; a catalog newer than
+/// it knows is refused in other words.
+fn says_older_catalog(message: &str) -> bool {
+    message.contains("DuckLake catalog version mismatch")
+}
+
+/// Why the lake did not open.
+#[derive(Debug)]
+pub(crate) enum NotOpened {
+    /// Its catalog is in a format DuckLake opens only by converting it, which
+    /// `dp migrate` alone does: the lake is behind the image.
+    OlderCatalog,
+    /// Anything else.
+    Failed(Failure),
+}
+
+impl From<Failure> for NotOpened {
+    fn from(failure: Failure) -> NotOpened {
+        NotOpened::Failed(failure)
+    }
+}
+
+impl From<NotOpened> for Failure {
+    fn from(why: NotOpened) -> Failure {
+        match why {
+            NotOpened::OlderCatalog => Level::Behind.refusal(),
+            NotOpened::Failed(failure) => failure,
+        }
     }
 }
 
@@ -288,20 +344,29 @@ impl Lake {
     /// # Errors
     ///
     /// *Technical, fundamental* where the extensions are not installed (the
-    /// image installs them at build; autoinstall stays off) or the folder
-    /// cannot be used.
+    /// image installs them at build; autoinstall stays off), the folder cannot
+    /// be used, or DuckLake opens the catalog only by converting it
+    /// (`LAKE_NOT_AT_IMAGE_LEVEL`).
     pub fn open(backend: &Backend, scratch: &Path) -> Result<Lake, Failure> {
-        Lake::open_with(backend, scratch, false)
+        Ok(Lake::open_with(backend, scratch, Access::Write)?)
+    }
+
+    /// As [`open`](Lake::open), first converting a catalog DuckLake opens
+    /// only that way. Only `dp migrate` calls it, once the deploy has copied the
+    /// catalog: the conversion cannot be undone.
+    pub(crate) fn open_converting(backend: &Backend, scratch: &Path) -> Result<Lake, Failure> {
+        Ok(Lake::open_with(backend, scratch, Access::Convert)?)
     }
 
     /// As [`open`](Lake::open), attached read-only and making no folder, the
     /// spill folder included: what `dp migrate --check` opens, since it writes
     /// nothing. It only reads the migration record, which spills nothing.
-    pub(crate) fn open_read_only(backend: &Backend) -> Result<Lake, Failure> {
-        Lake::open_with(backend, Path::new(""), true)
+    pub(crate) fn open_read_only(backend: &Backend) -> Result<Lake, NotOpened> {
+        Lake::open_with(backend, Path::new(""), Access::Read)
     }
 
-    fn open_with(backend: &Backend, scratch: &Path, read_only: bool) -> Result<Lake, Failure> {
+    fn open_with(backend: &Backend, scratch: &Path, access: Access) -> Result<Lake, NotOpened> {
+        let read_only = access == Access::Read;
         let spill = if read_only {
             None
         } else {
@@ -328,10 +393,16 @@ impl Lake {
                 .execute_batch("LOAD ducklake; LOAD sqlite;")
                 .map_err(|e| unavailable(&e.to_string(), "loading the DuckLake extensions"))?;
         }
-        let attach = attach_with(backend, read_only);
         connection
-            .execute_batch(&attach)
-            .map_err(|e| unavailable(&e.to_string(), "attaching the lake"))?;
+            .execute_batch(&attach_with(backend, access))
+            .map_err(|e| {
+                let message = e.to_string();
+                if says_older_catalog(&message) {
+                    NotOpened::OlderCatalog
+                } else {
+                    unavailable(&message, "attaching the lake").into()
+                }
+            })?;
         batch(&format!("USE {CATALOG};"), "using the lake")?;
         Ok(Lake {
             connection,
@@ -455,7 +526,7 @@ mod tests {
         assert_eq!(
             attach_statement(&backend),
             "ATTACH 'ducklake:sqlite:/srv/dp/production/lake/catalog.sqlite' AS lake \
-             (DATA_PATH '/srv/dp/production/lake/data/')"
+             (DATA_PATH '/srv/dp/production/lake/data/', DATA_INLINING_ROW_LIMIT 0)"
         );
     }
 
@@ -468,11 +539,11 @@ mod tests {
         let plain = Backend::PlainFile(PathBuf::from("/tmp/x.duckdb"));
         for backend in [&ducklake, &plain] {
             assert!(
-                attach_with(backend, true).contains("READ_ONLY"),
+                attach_with(backend, Access::Read).contains("READ_ONLY"),
                 "{backend:?}"
             );
             assert!(
-                !attach_with(backend, false).contains("READ_ONLY"),
+                !attach_with(backend, Access::Write).contains("READ_ONLY"),
                 "{backend:?}"
             );
             assert!(
@@ -480,6 +551,69 @@ mod tests {
                 "{backend:?}"
             );
         }
+    }
+
+    // Only `dp migrate` may convert an older catalog (5.3.7): no other attach
+    // asks DuckLake to.
+    #[test]
+    fn only_the_converting_attach_asks_for_the_catalogs_migration() {
+        let ducklake = Backend::DuckLake {
+            data_dir: PathBuf::from("/srv/dp/test"),
+        };
+        for (access, converts) in [
+            (Access::Read, false),
+            (Access::Write, false),
+            (Access::Convert, true),
+        ] {
+            assert_eq!(
+                attach_with(&ducklake, access).contains("AUTOMATIC_MIGRATION true"),
+                converts,
+                "{access:?}"
+            );
+        }
+        let plain = Backend::PlainFile(PathBuf::from("/tmp/x.duckdb"));
+        assert_eq!(
+            attach_with(&plain, Access::Convert),
+            attach_statement(&plain)
+        );
+    }
+
+    // Every row is in a Parquet file (5.4.2 *The catalog's format*): DuckLake
+    // would keep a small insert in the catalog, unless told not to.
+    #[test]
+    fn every_attach_that_writes_turns_data_inlining_off() {
+        let ducklake = Backend::DuckLake {
+            data_dir: PathBuf::from("/srv/dp/test"),
+        };
+        for access in [Access::Write, Access::Convert] {
+            assert!(
+                attach_with(&ducklake, access).contains("DATA_INLINING_ROW_LIMIT 0"),
+                "{access:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_catalog_is_told_from_a_newer_one_and_from_another_failure() {
+        assert!(says_older_catalog(
+            "Invalid Input Error: DuckLake catalog version mismatch: catalog version is 0.3, \
+             but the extension requires version 1.1. To automatically migrate, set \
+             AUTOMATIC_MIGRATION to TRUE when attaching."
+        ));
+        assert!(!says_older_catalog(
+            "Invalid Input Error: Unsupported ducklake_version '1.2'"
+        ));
+        assert!(!says_older_catalog("IO Error: Cannot open file"));
+    }
+
+    #[test]
+    fn a_job_that_meets_an_older_catalog_is_refused_as_a_lake_behind_the_image() {
+        let Failure::Stop(report) = Failure::from(NotOpened::OlderCatalog) else {
+            panic!("expected a stop");
+        };
+        assert_eq!(report.reason, "LAKE_NOT_AT_IMAGE_LEVEL");
+        assert_eq!(report.metadata["lake_level"], "behind");
+        assert_eq!(exit_status(&report), ExitStatus::Fundamental);
     }
 
     #[test]

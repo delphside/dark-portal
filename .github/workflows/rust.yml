@@ -43,11 +43,21 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # The one test that needs a real DuckLake: only `dp migrate` converts an
+      # older catalog. The example installs the extensions, as the image's build
+      # does.
+      - name: Test the catalog's conversion
+        run: |
+          set -o pipefail
+          cargo run --locked --example install_extensions
+          cargo test --locked --lib older_ducklake -- --ignored | tee conversion.txt
+          grep -q '1 passed' conversion.txt # a renamed test would match none
+
       - name: Install bats, jq and shellcheck
         run: sudo apt-get update && sudo apt-get install --yes bats jq shellcheck
 
       - name: Shellcheck
-        run: shellcheck deploy/dp-run deploy/dp-adhoc turpin/hooks/*
+        run: shellcheck deploy/dp-run deploy/dp-adhoc turpin/hooks/* tests/upgrade/*.sh
 
       - name: Bats
         run: bats deploy/tests
