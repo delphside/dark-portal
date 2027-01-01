@@ -1,0 +1,8 @@
+[Unit]
+Description=Dark Portal containers: the memory they may use together
+Documentation=https://github.com/delphside/dark-portal/blob/main/docs/5.3.4-production-environment.md
+# The bounds are the host's own, in the drop-in `dp.slice.d/bounds.conf` that
+# `dp-host-install` puts beside this file (5.4.1 *Host memory and alarms*).
+
+[Slice]
+MemoryAccounting=yes

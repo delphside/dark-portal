@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Installs what Dark Portal puts on a host once, whatever the environments on
+# it: the memory slices, the memory sampler and its timer (docs/5.3.4 *Memory*,
+# docs/5.3.2 *Prepare a host*).
+#
+#   dp-host-install production|non-production [--oci PATH]
+#   dp-host-install --help
+#
+# The slices' bounds are one value for each kind of host (docs/5.4.1 *Host
+# memory and alarms*), so the unit `dp.slice` is the same on both and its
+# bounds are a drop-in chosen here, `dp.slice.d/bounds.conf` from `hosts/KIND/`.
+# `dpbuild.slice` is non-production's only. The sampler goes to
+# `/usr/local/libexec/dp/dp-memory-sample`, its service and timer to
+# `/etc/systemd/system/`, and a drop-in beside the service,
+# `dp-memory-sample.service.d/host.conf`, names the OCI CLI the sampler posts
+# with (DP_SAMPLE_OCI) and, on non-production, has the service want and follow
+# `dpbuild.slice`, as the unit does `dp.slice`. The OCI CLI is `--oci PATH`, else
+# the one `command -v oci` finds for the user that ran `sudo`, as a login shell
+# has it. The kind must be the host's: its hostname is the alias of
+# infrastructure's 6.3.4, `dark-portal` for production and `dark-portal-nonprod`
+# for non-production, and another is refused. `dptest.slice`, which only the
+# memory tests use, is never installed.
+#
+# The steps are, in order: check the kind, the CLI and every source file, which
+# change nothing; install the files (a failure names what is installed so far,
+# and systemd has not been told of any of it); then the pivot, `systemctl
+# daemon-reload`, after which the new files are what systemd reads; then start
+# the slices (so that their cgroups exist before any container or reading) and
+# enable and start the timer. A failure after the pivot says so: the files are
+# installed and loaded, and a rerun finishes the rest.
+#
+# It installs from the folder it runs from, where the deploy's host files put
+# the `deploy/` tree of the release (`/usr/local/libexec/dp/ENV/host/`), so the
+# files are the release's. Run it as root (`sudo`) on the host, after a deploy
+# to one environment of it. It is safe to run again.
+#
+# DP_HOST_ROOT (empty), a folder the destinations are made under,
+# DP_HOST_NO_SYSTEMCTL (set), which skips systemd, and DP_HOST_NAME, which stands
+# for the hostname, are for tests.
+#
+# Exits (programme docs/1.10 *What a script's exit status means*):
+#   0   installed
+#   2   stopped on a fundamental error: the kind is not the host's, no OCI CLI,
+#       a source file is missing, a file cannot be installed, or systemd refuses
+#   64  usage error
+
+set -euo pipefail
+
+usage() {
+    sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'
+}
+
+# What is installed so far, which a failure names.
+installed=""
+pivoted=false
+
+die() {
+    local status=$1
+    shift
+    echo "dp-host-install: $*" >&2
+    if [[ "$pivoted" == true ]]; then
+        echo "dp-host-install: installed:${installed}; systemd has reloaded them: run it again to finish" >&2
+    elif [[ -n "$installed" ]]; then
+        echo "dp-host-install: installed so far:${installed}; systemd has not been told: run it again" >&2
+    fi
+    exit "$status"
+}
+
+kind=""
+oci=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        --oci)
+            [[ $# -ge 2 ]] || { echo "dp-host-install: --oci needs a path" >&2; exit 64; }
+            oci=$2
+            shift 2
+            ;;
+        production | non-production)
+            [[ -z "$kind" ]] || { echo "dp-host-install: takes one kind of host: $1" >&2; exit 64; }
+            kind=$1
+            shift
+            ;;
+        -*)
+            echo "dp-host-install: unknown option $1" >&2
+            exit 64
+            ;;
+        *)
+            echo "dp-host-install: unknown kind of host $1" >&2
+            echo "usage: dp-host-install production|non-production [--oci PATH]" >&2
+            exit 64
+            ;;
+    esac
+done
+if [[ -z "$kind" ]]; then
+    echo "dp-host-install: the kind of host is needed" >&2
+    echo "usage: dp-host-install production|non-production [--oci PATH]; dp-host-install --help lists the statuses" >&2
+    exit 64
+fi
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=${DP_HOST_ROOT:-}
+units="$root/etc/systemd/system"
+libexec="$root/usr/local/libexec/dp"
+
+# 1. Checks, which change nothing.
+host_name=${DP_HOST_NAME:-$(hostname)}
+host_name=${host_name%%.*}
+case "$kind" in
+    production) host_alias=dark-portal ;;
+    non-production) host_alias=dark-portal-nonprod ;;
+esac
+if [[ "$host_name" != "$host_alias" ]]; then
+    die 2 "this host is not a $kind host: its hostname is not the alias $host_alias of infrastructure's 6.3.4"
+fi
+if [[ -z "$oci" && -n "${SUDO_USER:-}" ]]; then
+    oci=$(sudo -u "$SUDO_USER" -i sh -c 'command -v oci' 2> /dev/null || true)
+fi
+if [[ -z "$oci" ]]; then
+    die 2 "no OCI CLI: give its path with --oci"
+fi
+if [[ ! -x "$oci" ]]; then
+    die 2 "the OCI CLI is not an executable file: $oci"
+fi
+sources=(
+    "$here/systemd/dp.slice"
+    "$here/systemd/hosts/$kind/dp.slice.d/bounds.conf"
+    "$here/dp-memory-sample"
+    "$here/systemd/dp-memory-sample.service"
+    "$here/systemd/dp-memory-sample.timer"
+)
+if [[ "$kind" == non-production ]]; then
+    sources+=("$here/systemd/hosts/non-production/dpbuild.slice")
+fi
+for source in "${sources[@]}"; do
+    [[ -f "$source" ]] || die 2 "the release has no $source"
+done
+
+# 2. Install the files, each whole or not at all.
+put() {
+    local mode=$1 source=$2 destination=$3
+    install -D -m "$mode" "$source" "$destination.partial" || die 2 "cannot install $destination"
+    mv -f "$destination.partial" "$destination" || die 2 "cannot install $destination"
+    installed+=" ${destination#"$root"}"
+}
+
+put 0644 "$here/systemd/dp.slice" "$units/dp.slice"
+put 0644 "$here/systemd/hosts/$kind/dp.slice.d/bounds.conf" "$units/dp.slice.d/bounds.conf"
+if [[ "$kind" == non-production ]]; then
+    put 0644 "$here/systemd/hosts/non-production/dpbuild.slice" "$units/dpbuild.slice"
+else
+    # A slice production once had and no longer takes.
+    rm -f "$units/dpbuild.slice"
+fi
+put 0755 "$here/dp-memory-sample" "$libexec/dp-memory-sample"
+put 0644 "$here/systemd/dp-memory-sample.service" "$units/dp-memory-sample.service"
+put 0644 "$here/systemd/dp-memory-sample.timer" "$units/dp-memory-sample.timer"
+host_conf=$(mktemp)
+trap 'rm -f "$host_conf"' EXIT
+{
+    echo "[Unit]"
+    if [[ "$kind" == non-production ]]; then
+        echo "Wants=dpbuild.slice"
+        echo "After=dpbuild.slice"
+    fi
+    echo "[Service]"
+    echo "Environment=DP_SAMPLE_OCI=$oci"
+} > "$host_conf"
+put 0644 "$host_conf" "$units/dp-memory-sample.service.d/host.conf"
+
+# 3. The pivot, then what runs.
+if [[ -z "${DP_HOST_NO_SYSTEMCTL:-}" ]]; then
+    systemctl daemon-reload || die 2 "systemd could not reload"
+    pivoted=true
+    systemctl start dp.slice || die 2 "systemd could not start dp.slice"
+    if [[ "$kind" == non-production ]]; then
+        systemctl start dpbuild.slice || die 2 "systemd could not start dpbuild.slice"
+    fi
+    systemctl enable --now dp-memory-sample.timer || die 2 "systemd could not start dp-memory-sample.timer"
+fi

@@ -210,9 +210,17 @@ fn clear_spill(root: &Path, now: DateTime<Utc>) -> Result<(usize, usize), Failur
 
 /// Removes the stale temporary files of bronze's snapshots and items, the stale
 /// ones of the record of refused snapshots, and the
-/// stale DuckDB spill folders; how many of each.
-pub(crate) fn clear_stale(data_dir: &Path, now: DateTime<Utc>) -> Result<Cleared, Failure> {
-    let (spill_folders, spill_folders_in_use) = clear_spill(&scratch_dir(data_dir), now)?;
+/// stale DuckDB spill folders, those of the jobs under the data folder and
+/// those of ad hoc sessions under `adhoc_spill`; how many of each.
+pub(crate) fn clear_stale(
+    data_dir: &Path,
+    adhoc_spill: &Path,
+    now: DateTime<Utc>,
+) -> Result<Cleared, Failure> {
+    let (jobs_removed, jobs_spared) = clear_spill(&scratch_dir(data_dir), now)?;
+    let (sessions_removed, sessions_spared) = clear_spill(adhoc_spill, now)?;
+    let spill_folders = jobs_removed + sessions_removed;
+    let spill_folders_in_use = jobs_spared + sessions_spared;
     Ok(Cleared {
         files: clear_in(&bronze_dir(data_dir), now, snapshot_writable_until)?
             + clear_in(&items_dir(data_dir), now, items_writable_until)?

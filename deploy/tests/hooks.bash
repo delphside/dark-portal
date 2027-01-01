@@ -31,7 +31,7 @@ case "$1" in
         while [ $i -lt ${#args[@]} ]; do
             case "${args[i]}" in
                 --entrypoint) entrypoint=${args[i + 1]}; i=$((i + 2)) ;;
-                --name | --user | --memory | --memory-swap | --tmpfs | --security-opt | --env-file \
+                --name | --user | --memory | --memory-swap | --cgroup-parent | --tmpfs | --security-opt | --env-file \
                     | --volume | --mount | --cap-drop | --cap-add | --network | --env) i=$((i + 2)) ;;
                 -*) i=$((i + 1)) ;;
                 *) break ;;
@@ -118,6 +118,7 @@ DP_DATA_DIR=$dir/data
 DP_LOCK_FILE=$dir/dp.lock
 DP_RUN_USER=$(id -u):$(id -g)
 DP_CONTAINER_MEMORY=5g
+DP_CONTAINER_SWAP=1g
 DP_BLIZZARD_CLIENT_ID=id
 ENV
     export TURPIN_APP=dark-portal TURPIN_ENV=test TURPIN_ROLE=test TURPIN_STATE="$dir/state"

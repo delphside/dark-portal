@@ -1,0 +1,10 @@
+[Unit]
+Description=Dark Portal's builds: the memory Turpin's builds may use
+Documentation=https://github.com/delphside/dark-portal/blob/main/docs/5.3.4-production-environment.md
+# Non-production only: production builds nothing. 5.4.1 *Host memory and
+# alarms*: 3 GiB, with no swap.
+
+[Slice]
+MemoryAccounting=yes
+MemoryMax=3G
+MemorySwapMax=0

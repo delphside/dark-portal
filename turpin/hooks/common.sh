@@ -108,7 +108,8 @@ dp_run() {
 
 # in_image MOUNT... -- SCRIPT [ARGUMENT...]: runs SCRIPT with `sh` in the image
 # as root, which the data folder's owner and the deploy user's folder need. It
-# has no network and only the capabilities to read and own those files. Each
+# has no network and only the capabilities to read and own those files, and
+# runs in `dp.slice` with the jobs and the sessions (docs/5.3.4 *Memory*). Each
 # MOUNT is `source` or `source:ro`, bound at its own path; a source that is
 # missing is an error, never a folder docker makes. The lock's descriptor is
 # not passed on.
@@ -127,7 +128,7 @@ in_image() {
     local script=$1
     shift
     docker run --rm --init --user 0:0 --network none --read-only \
-        --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+        --cgroup-parent dp.slice --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
         --security-opt no-new-privileges "${mounts[@]}" \
         --entrypoint /bin/sh "$TURPIN_IMAGE_DP" -c "$script" sh "$@" 9>&-
 }

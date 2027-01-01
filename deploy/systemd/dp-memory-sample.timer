@@ -1,0 +1,12 @@
+[Unit]
+Description=Dark Portal memory sampler, every minute
+
+[Timer]
+# 5.4.1 *sampler interval*: 1 min.
+OnCalendar=minutely
+AccuracySec=1s
+# Not persistent: a missed minute is a gap in the readings, not one to catch up.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -175,6 +175,12 @@ teardown() {
     grep -qx -- "type=bind,source=$TURPIN_DEPLOY_DIR,target=$TURPIN_DEPLOY_DIR" "$FAKE_DOCKER_LOG"
 }
 
+@test "the container is in dp.slice with the jobs, as every Dark Portal container is" {
+    hook save-state
+    [ "$status" -eq 0 ]
+    grep -x -A1 -- '--cgroup-parent' "$FAKE_DOCKER_LOG" | grep -qx 'dp.slice'
+}
+
 @test "it leaves the ad hoc copy and the catalog as they are" {
     mkdir -p "$dir/data/lake/adhoc"
     echo "adhoc" > "$dir/data/lake/adhoc/catalog.sqlite"
