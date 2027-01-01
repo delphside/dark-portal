@@ -27,7 +27,9 @@
 //! 2. the push to the bucket, where the environment has one ([`push`]);
 //! 3. the deletions ([`expiry`]): lake rows past their keep, then the lake's
 //!    files, host bronze snapshots past their keep (once the bucket holds them,
-//!    where there is a bucket) and export hour files past the hourly keep;
+//!    where there is a bucket) and export hour files past the hourly keep. The
+//!    report carries the bound the lake's snapshots are expired by and the IDs
+//!    of those expired (`snapshot_expiry_bound`, `snapshots_expired`);
 //! 4. the stale temporary files of bronze ([`temporary`]);
 //! 5. the items whose latest response is a 404 asked again
 //!    ([`crate::items::fetch_ids`]); one that answers 404 again is not an error.
@@ -430,7 +432,9 @@ impl Steps<'_> {
                     errors.push(carried(failure, "deleting the rows past their keep"));
                 }
             }
-            if let Err(failure) = expiry::clean_up_files(lake, self.backend, now) {
+            if let Err(failure) =
+                expiry::clean_up_files(lake, self.backend, now, &mut report.metadata)
+            {
                 errors.push(carried(failure, "cleaning up the lake's files"));
             }
         }
